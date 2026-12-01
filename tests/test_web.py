@@ -5,7 +5,7 @@ import os
 import time
 import unittest
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from http.client import HTTPConnection
 from threading import Event
 from unittest.mock import patch
@@ -81,6 +81,7 @@ class PagesFrontendTest(unittest.TestCase):
     def test_preflight_only_allows_pages_api_methods_and_headers(self):
         for path, method in (
             ("/api/dashboard?period=week", "GET"),
+            ("/api/admin", "GET"),
             ("/api/goals", "POST"),
             ("/api/sets/42/delete", "POST"),
             ("/api/video/42", "GET"),
@@ -212,6 +213,49 @@ class AuthenticationTest(unittest.TestCase):
         )
         self.assertEqual(conn.getresponse().status, 403)
 
+    def test_admin_requires_signed_owner_and_active_membership_before_database(self):
+        api = FakeTelegram()
+        server = start_web(
+            api,
+            GROUP,
+            ZoneInfo("UTC"),
+            port=0,
+            host="127.0.0.1",
+            connect_db=lambda: self.fail("unauthorized DB access"),
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        self.addCleanup(conn.close)
+        headers = {"Authorization": "tma " + init_data()}
+
+        for configured in ("", "0", "-1", "1.0", "１", "4503599627370496", "2"):
+            with (
+                self.subTest(configured=configured),
+                patch.dict(os.environ, {"ADMIN_TELEGRAM_USER_ID": configured}),
+            ):
+                conn.request("GET", "/api/admin", headers=headers)
+                response = conn.getresponse()
+                self.assertEqual(response.status, 403)
+                self.assertEqual(json.load(response), {"error": "admin_required"})
+
+        with patch.dict(os.environ, {"ADMIN_TELEGRAM_USER_ID": "1"}):
+            conn.request("GET", "/api/admin")
+            response = conn.getresponse()
+            self.assertEqual(response.status, 401)
+            response.read()
+            conn.request("POST", "/api/admin", headers=headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 404)
+            response.read()
+            api.response = {"status": "left", "user": {"id": 1}}
+            conn.request("GET", "/api/admin", headers=headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 403)
+            self.assertEqual(
+                json.load(response), {"error": "group_membership_required"}
+            )
+
 
 class DeleteSetRequestTest(unittest.TestCase):
     def test_owner_identity_and_telegram_cleanup_result(self):
@@ -288,6 +332,118 @@ class DashboardTest(unittest.TestCase):
         else:
             result.update(status="counted", count=count)
         complete(self.db, job, result, GROUP)
+
+    def test_admin_overview_uses_received_day_and_sanitizes_recognition_details(self):
+        for mid, exercise, count, estimated in (
+            (1, "pushup", 10, False),
+            (2, "pushup", 11, True),
+            (3, "squat", 12, False),
+            (4, "squat", 13, True),
+        ):
+            self.record(mid, 2, "2024-01-01", exercise, count, estimated=estimated)
+        self.db.execute(
+            """INSERT INTO sets(mid,uid,day,file_id,sent,received_at,submitted_by,origin_kind,
+                                status,attempts)
+               VALUES (5,2,'2024-01-01','secret-file',0,0,1,'forward','queued',1),
+                      (6,1,'2024-01-01','secret-file',0,0,1,'direct','unresolved',1),
+                      (7,1,'2024-01-01','secret-file',0,0,1,'direct','error',3),
+                      (8,1,'2024-01-01','secret-file',0,0,1,'direct','duplicate',1),
+                      (9,1,'2024-01-01','secret-file',0,0,1,'direct','error',3)"""
+        )
+        zone = ZoneInfo("Europe/Warsaw")
+        today = datetime.now(zone).date()
+        start = today - timedelta(days=6)
+        start_stamp = int(
+            datetime.combine(start, datetime.min.time(), zone).timestamp()
+        )
+        self.db.execute("UPDATE sets SET received_at=%s WHERE mid<9", (start_stamp,))
+        self.db.execute(
+            "UPDATE sets SET received_at=%s WHERE mid=9", (start_stamp - 1,)
+        )
+        self.db.execute("UPDATE outbox SET failed=1 WHERE status_for=3")
+        self.db.execute(
+            "UPDATE sets SET detail=%s WHERE mid=6",
+            (
+                json.dumps(
+                    {
+                        "reason": "mixed_exercises",
+                        "exercise": "squat",
+                        "secret": "secret-detail",
+                        "quorum": {
+                            "votes": {
+                                "pose": 0,
+                                "motion": 3,
+                                "vision": True,
+                                "extra": 7,
+                            }
+                        },
+                    }
+                ),
+            ),
+        )
+        self.db.execute("UPDATE sets SET detail='malformed' WHERE mid=7")
+        api = FakeTelegram()
+        server = start_web(
+            api,
+            GROUP,
+            zone,
+            port=0,
+            host="127.0.0.1",
+            connect_db=lambda: connect(self.dsn),
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        self.addCleanup(conn.close)
+        headers = {"Authorization": "tma " + init_data()}
+        with patch.dict(
+            os.environ, {"ADMIN_TELEGRAM_USER_ID": "1", "BOT_REVISION": "abcdef1"}
+        ):
+            conn.request("GET", "/api/dashboard?member=2", headers=headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertIs(json.load(response)["is_admin"], True)
+            conn.request("GET", "/api/admin", headers=headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            result = json.load(response)
+            api.response = {"status": "administrator", "user": {"id": 2}}
+            other_headers = {"Authorization": "tma " + init_data(uid=2)}
+            conn.request("GET", "/api/dashboard?member=1", headers=other_headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertIs(json.load(response)["is_admin"], False)
+            conn.request("GET", "/api/admin", headers=other_headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 403)
+            response.read()
+        self.assertEqual(result["queue"], {"pending": 1, "retries": 1})
+        self.assertEqual(result["outbox"], {"pending": 3, "failed": 1})
+        self.assertEqual(result["revision"], "abcdef1")
+        self.assertEqual(result["timezone"], zone.key)
+        self.assertEqual(
+            result["processing"],
+            {
+                "start": start.isoformat(),
+                "end": today.isoformat(),
+                "confirmed": 2,
+                "estimated": 2,
+                "unresolved": 1,
+                "error": 1,
+                "duplicate": 1,
+            },
+        )
+        recent = {row["id"]: row for row in result["recent"]}
+        self.assertEqual(
+            (recent[4]["person"], recent[4]["status"], recent[4]["reps"]),
+            ("Two", "estimated", 13),
+        )
+        self.assertEqual(recent[4]["video_url"], "https://t.me/c/1234567890/7/4")
+        self.assertEqual(recent[6]["reason"], "mixed_exercises")
+        self.assertEqual(recent[6]["votes"], {"pose": 0, "motion": 3})
+        self.assertIsNone(recent[7]["reason"])
+        self.assertNotIn("secret-", json.dumps(result))
 
     def test_history_ranking_and_chart_use_credited_exercises_and_period(self):
         self.record(1, 1, "2026-03-23", "pushup", 12)
