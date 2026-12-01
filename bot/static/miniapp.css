@@ -24,6 +24,8 @@ h2{font-size:21px;letter-spacing:-.8px;margin:22px 0 12px}
 .hero{background:#d5f780;position:relative;overflow:hidden}
 .hero .big{font-size:clamp(54px,9vw,76px);letter-spacing:-5px;font-weight:850;line-height:1.1}
 .hero small{display:block;color:#354025}
+.hero-progress{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap}
+.hero-progress small:last-child{margin-inline-start:auto;text-align:end}
 .hero .meter{background:#afca70}
 .meter{display:block;height:8px;background:#e6e8df;border-radius:20px;overflow:hidden;margin:13px 0}
 .meter b{display:block;background:#263022;height:100%;border-radius:inherit}
