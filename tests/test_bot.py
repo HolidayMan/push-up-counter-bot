@@ -126,8 +126,11 @@ class BotTest(unittest.TestCase):
         while self.db.execute("SELECT count(*) FROM outbox").fetchone()["count"]:
             deliver(api, self.db)
         ranking = api.sent[-1]["text"]
-        self.assertIn("1. Person 12 — всего 25 · сегодня 25", ranking)
-        self.assertIn("2. Person 11 — всего 10 · сегодня 10 из 100", ranking)
+        self.assertIn("1. Person 12 — всего 25 · цель не задана", ranking)
+        self.assertIn(
+            "2. Person 11 — всего 10 · осталось сегодня 90 · долг за прошлые дни 0",
+            ranking,
+        )
         self.assertIn("inline_keyboard", api.sent[-1]["reply_markup"])
 
     def test_personal_goal_and_shared_keyboard(self):
@@ -143,10 +146,10 @@ class BotTest(unittest.TestCase):
         self.send(text="/me")
         self.assertIn("Person 11\nСегодня: 0 из 100.", reply())
         self.send(text="/goal 50")
-        self.send(text="/top")
-        self.assertIn("Person 11 — всего 0 · сегодня 0 из 100", reply())
-        self.send("2026-03-29", text="/top")
-        self.assertIn("Person 11 — всего 0 · сегодня 0 из 50", reply())
+        self.send(text="/daily")
+        self.assertIn("Person 11 — сегодня 0 из 100 · осталось 100", reply())
+        self.send("2026-03-29", text="/daily")
+        self.assertIn("Person 11 — сегодня 0 из 50 · осталось 50", reply())
         for action in ("me", "goal"):
             cb = {
                 "id": action,
@@ -170,6 +173,70 @@ class BotTest(unittest.TestCase):
             )
             self.assertTrue(reply().startswith("@another_user\n"), reply())
             self.assertIn("Дневная цель пока не задана", reply())
+
+    def test_daily_and_lifetime_rankings_have_independent_order_and_debt(self):
+        def latest():
+            return json.loads(
+                self.db.execute(
+                    "SELECT payload FROM outbox ORDER BY id DESC LIMIT 1"
+                ).fetchone()["payload"]
+            )
+
+        self.send(text="/goal 100")
+        self.record("2026-03-28", 40)
+        self.record("2026-03-29", 130)
+        self.record("2026-03-28", 250, uid=12)
+        self.send("2026-03-29", text="/top")
+        total = latest()
+        self.assertIn("1. Person 12 — всего 250 · цель не задана", total["text"])
+        self.assertIn(
+            "2. Person 11 — всего 170 · осталось сегодня 0 · долг за прошлые дни 30",
+            total["text"],
+        )
+        keyboard = [b for row in total["reply_markup"]["inline_keyboard"] for b in row]
+        self.assertIn(
+            {"text": "Дневной прогресс", "callback_data": "daily:0"}, keyboard
+        )
+        self.send("2026-03-29", text="/daily")
+        daily = latest()["text"]
+        self.assertIn("1. Person 11 — сегодня 130 из 100 · осталось 0", daily)
+        self.assertIn("2. Person 12 — сегодня 0 · цель не задана", daily)
+        self.assertNotIn("долг", daily)
+
+    def test_group_ranking_page_buttons_stay_in_view(self):
+        for uid in range(101, 117):
+            self.send(uid=uid, text="/start")
+        for view in ("daily", "top"):
+            for page, direction, text in (
+                (0, "→", "1. Person 101"),
+                (1, "←", "16. Person 116"),
+            ):
+                cb = {
+                    "id": f"{view}-{page}",
+                    "data": f"{view}:{page}",
+                    "from": {"id": 101, "first_name": "Person 101"},
+                    "message": {
+                        "message_id": 88,
+                        "chat": {"type": "supergroup", "id": -42},
+                    },
+                }
+                handle(
+                    self.db,
+                    {"update_id": 100 + page, "callback_query": cb},
+                    group=-42,
+                    zone=ZONE,
+                    username="testbot",
+                )
+                reply = json.loads(
+                    self.db.execute(
+                        "SELECT payload FROM outbox ORDER BY id DESC LIMIT 1"
+                    ).fetchone()["payload"]
+                )
+                self.assertIn(text, reply["text"])
+                self.assertEqual(
+                    reply["reply_markup"]["inline_keyboard"][0],
+                    [{"text": direction, "callback_data": f"{view}:{1 - page}"}],
+                )
 
     def test_retry_after_failure_and_crash_before_offset_acknowledgement(self):
         self.send(text="/start")
@@ -310,7 +377,7 @@ class BotTest(unittest.TestCase):
                 "payload"
             ]
         )
-        self.assertIn("Athlete — всего 20 · сегодня 0", ranking["text"])
+        self.assertIn("Athlete — всего 20 · цель не задана", ranking["text"])
 
     def test_group_forward_and_unidentified_origins(self):
         self.send(text="/start")

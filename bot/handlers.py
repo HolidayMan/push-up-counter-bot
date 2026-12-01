@@ -3,18 +3,21 @@
 import time
 from datetime import datetime
 
-from .ledger import post, progress, remember, set_goal
+from .ledger import group_progress, post, progress, remember, set_goal
 
 MENU = [
     [
         {"text": "Мой прогресс", "callback_data": "me"},
-        {"text": "Лидеры", "callback_data": "top:0"},
+        {"text": "Дневная цель", "callback_data": "goal"},
     ],
-    [{"text": "Дневная цель", "callback_data": "goal"}],
+    [
+        {"text": "Лидеры", "callback_data": "top:0"},
+        {"text": "Дневной прогресс", "callback_data": "daily:0"},
+    ],
 ]
 HELP = (
     "Пришли видеокружок или видео с отжиманиями. Я запишу подтверждённые повторы.\n"
-    "/goal 100 — задать свою цель\n/me — прогресс и долг\n/top — таблица участников"
+    "/goal 100 — задать свою цель\n/me — прогресс и долг\n/top — лидеры за всё время\n/daily — дневной прогресс группы"
 )
 
 
@@ -35,26 +38,38 @@ def stats_text(db, uid, day):
     return "\n".join(parts)
 
 
-def leaderboard(db, day, page):
+def leaderboard(db, day, page, view="top"):
+    daily = view == "daily"
+    if daily:
+        score_day = "s.day = %s"
+    else:
+        score_day = "s.day <= %s"
     rows = db.execute(
-        """SELECT p.name,COALESCE(SUM(s.reps),0) AS total,
-        COALESCE(SUM(CASE WHEN s.day=%s THEN s.reps END),0) AS today,
-        (SELECT target FROM goals WHERE uid=p.uid AND day<=%s ORDER BY day DESC LIMIT 1) AS target
-        FROM people p LEFT JOIN sets s ON p.uid=s.uid AND s.status='counted' AND s.day<=%s
-        GROUP BY p.uid ORDER BY total DESC,today DESC,p.name,p.uid LIMIT 16 OFFSET %s""",
-        (day, day, day, page * 15),
+        f"""SELECT p.uid,p.name,COALESCE(SUM(s.reps),0) AS score
+            FROM people p LEFT JOIN sets s ON p.uid=s.uid AND s.status='counted' AND {score_day}
+            GROUP BY p.uid ORDER BY score DESC,p.name,p.uid LIMIT 16 OFFSET %s""",
+        (day, page * 15),
     ).fetchall()
-    lines = ["Лидеры"]
+    balances = group_progress(db, [row["uid"] for row in rows[:15]], day)
+    lines = ["Дневной прогресс" if daily else "Лидеры за всё время"]
     for rank, row in enumerate(rows[:15], page * 15 + 1):
-        today = str(row["today"])
-        if row["target"] is not None:
-            today += f" из {row['target']}"
-        lines.append(f"{rank}. {row['name']} — всего {row['total']} · сегодня {today}")
+        s = balances[row["uid"]]
+        if daily:
+            info = f"сегодня {s['today']}"
+            if s["target"]:
+                info += f" из {s['target']} · осталось {s['remaining']}"
+        else:
+            info = f"всего {s['total']}"
+            if s["target"]:
+                info += f" · осталось сегодня {s['remaining']} · долг за прошлые дни {s['debt']}"
+        if not s["target"]:
+            info += " · цель не задана"
+        lines.append(f"{rank}. {row['name']} — {info}")
     pages = []
     if page:
-        pages.append({"text": "←", "callback_data": f"top:{page - 1}"})
+        pages.append({"text": "←", "callback_data": f"{view}:{page - 1}"})
     if len(rows) > 15:
-        pages.append({"text": "→", "callback_data": f"top:{page + 1}"})
+        pages.append({"text": "→", "callback_data": f"{view}:{page + 1}"})
     return "\n".join(lines), ([pages] if pages else []) + MENU
 
 
@@ -89,7 +104,8 @@ def handle(db, update, *, group, zone, username):
         if (
             not callback
             and not video
-            and cmd not in {"/start", "/help", "/menu", "/goal", "/me", "/top"}
+            and cmd
+            not in {"/start", "/help", "/menu", "/goal", "/me", "/top", "/daily"}
         ):
             return
         received = int(time.time()) if callback else msg["date"]
@@ -161,18 +177,14 @@ def handle(db, update, *, group, zone, username):
             )
             return
         action = callback.get("data") if callback else cmd.lstrip("/")
+        view, _, page = (action or "").partition(":")
         buttons = MENU
         if action == "me":
             answer = stats_text(db, uid, day)
-        elif action == "top" or (
-            isinstance(action, str)
-            and action.startswith("top:")
-            and action[4:].isdigit()
-            and len(action) < 12
+        elif view in ("top", "daily") and (
+            action == view or (page.isascii() and page.isdigit() and len(page) <= 7)
         ):
-            answer, buttons = leaderboard(
-                db, day, int(action[4:]) if ":" in action else 0
-            )
+            answer, buttons = leaderboard(db, day, int(page or "0"), view)
         elif action == "goal":
             if (
                 not callback

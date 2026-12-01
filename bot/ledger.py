@@ -31,20 +31,27 @@ def meta(db, key, default=""):
 
 
 def progress(db, uid, day):
-    goals = {
-        r["day"]: r["target"]
-        for r in db.execute(
-            "SELECT day,target FROM goals WHERE uid=%s AND day<=%s", (uid, day)
-        )
-    }
-    reps = {
-        r["day"]: r["total"]
-        for r in db.execute(
-            """SELECT day,sum(reps) AS total FROM sets WHERE uid=%s AND status='counted'
-           AND day<=%s GROUP BY day""",
-            (uid, day),
-        )
-    }
+    return group_progress(db, [uid], day)[uid]
+
+
+def group_progress(db, uids, day):
+    goals = {uid: {} for uid in uids}
+    reps = {uid: {} for uid in uids}
+    for row in db.execute(
+        "SELECT uid,day,target FROM goals WHERE uid=ANY(%s) AND day<=%s",
+        (uids, day),
+    ):
+        goals[row["uid"]][row["day"]] = row["target"]
+    for row in db.execute(
+        """SELECT uid,day,sum(reps) AS total FROM sets
+           WHERE uid=ANY(%s) AND status='counted' AND day<=%s GROUP BY uid,day""",
+        (uids, day),
+    ):
+        reps[row["uid"]][row["day"]] = row["total"]
+    return {uid: _balance(goals[uid], reps[uid], day) for uid in uids}
+
+
+def _balance(goals, reps, day):
     today = reps.get(day, 0)
     target = balance = 0
     if goals:
