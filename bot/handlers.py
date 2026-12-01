@@ -130,7 +130,7 @@ def goal_reply(db, uid, day, args):
     return "\n".join(lines)
 
 
-def handle(db, update, *, group, zone, username):
+def handle(db, update, *, group, zone, username, miniapp_url=""):
     callback = update.get("callback_query", {})
     msg = callback.get("message") or update.get("message") or {}
     chat = msg.get("chat", {})
@@ -149,6 +149,20 @@ def handle(db, update, *, group, zone, username):
         words = [] if callback else (msg.get("text") or "").split()
         cmd, _, mention = (words[0].lower() if words else "").partition("@")
         if mention and mention != username.lower():
+            return
+        if miniapp_url and chat["type"] == "private" and cid == uid and cmd == "/start":
+            if db.execute(
+                "INSERT INTO seen VALUES(%s) ON CONFLICT DO NOTHING",
+                (f"m:{cid}:{msg['message_id']}",),
+            ).rowcount:
+                post(
+                    db,
+                    cid,
+                    "Здесь можно посмотреть тренировки и изменить свои цели.",
+                    buttons=[
+                        [{"text": "Открыть REPS", "web_app": {"url": miniapp_url}}]
+                    ],
+                )
             return
         if chat["type"] not in {"group", "supergroup"} or group != cid:
             return
@@ -262,5 +276,9 @@ def handle(db, update, *, group, zone, username):
         if view in ("me", "goal"):
             requester = f"@{actor['username']}" if actor.get("username") else name
             answer = f"{requester}\n{answer}"
+        if miniapp_url:
+            buttons = buttons + [
+                [{"text": "Открыть REPS", "url": f"https://t.me/{username}?start=reps"}]
+            ]
         post(db, cid, answer, buttons=buttons, topic=topic)
         return callback.get("id")

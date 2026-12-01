@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 # Keep the development template independent of any deployment shell environment.
-unset TELEGRAM_BOT_TOKEN GROUP_CHAT_ID OPENAI_API_KEY OPENAI_VISION_MODEL COUNTER_BACKEND POSTGRES_PASSWORD BOT_TIMEZONE
+unset MINIAPP_URL MINIAPP_HOST_PORT TELEGRAM_BOT_TOKEN GROUP_CHAT_ID OPENAI_API_KEY OPENAI_VISION_MODEL COUNTER_BACKEND POSTGRES_PASSWORD BOT_TIMEZONE
 export BOT_REVISION=dev
 compose() { docker compose -p push-up-counter-dev --env-file .env.dev "$@"; }
 
@@ -15,7 +15,7 @@ case "${1:-}" in
     umask 077
     password=$(openssl rand -hex 24)
     (set -C; sed -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$password/" \
-                 -e 's/^COUNTER_BACKEND=.*/COUNTER_BACKEND=offline/' .env.example > .env.dev)
+                 -e 's/^MINIAPP_HOST_PORT=.*/MINIAPP_HOST_PORT=18766/;s/^COUNTER_BACKEND=.*/COUNTER_BACKEND=offline/' .env.example > .env.dev)
     echo "Fill in TELEGRAM_BOT_TOKEN and GROUP_CHAT_ID in .env.dev, then run ./dev up."
     ;;
   up) compose up -d --build --wait ;;

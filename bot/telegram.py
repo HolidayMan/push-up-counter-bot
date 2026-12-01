@@ -5,7 +5,7 @@ import shutil
 from pathlib import PurePosixPath
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 
 class TelegramError(Exception):
@@ -13,6 +13,11 @@ class TelegramError(Exception):
         self.description = description.lower()
         self.status, self.delay = status, delay
         super().__init__(f"Telegram request failed ({status})")
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class Telegram:
@@ -46,17 +51,29 @@ class Telegram:
             )
         return obj["result"]
 
-    def download(self, file_id, path):
+    def open_file(self, file_id, *, timeout=10):
         info = self.call("getFile", file_id=file_id)
-        remote = PurePosixPath(info["file_path"])
+        value = info.get("file_path") if isinstance(info, dict) else None
+        if not isinstance(value, str) or not value:
+            raise TelegramError(0)
+        remote = PurePosixPath(value)
         if remote.is_absolute() or ".." in remote.parts:
-            raise ValueError("Invalid Telegram file path")
+            raise TelegramError(0)
+        try:
+            return build_opener(_NoRedirect()).open(
+                f"https://api.telegram.org/file/bot{self.token}/{quote(str(remote))}",
+                timeout=timeout,
+            )
+        except HTTPError as exc:
+            exc.close()
+            raise TelegramError(exc.code) from None
+        except (URLError, OSError, ValueError):
+            raise TelegramError(0) from None
+
+    def download(self, file_id, path):
         try:
             with (
-                urlopen(
-                    f"https://api.telegram.org/file/bot{self.token}/{quote(str(remote))}",
-                    timeout=60,
-                ) as response,
+                self.open_file(file_id, timeout=60) as response,
                 path.open("wb") as file,
             ):
                 shutil.copyfileobj(response, file)

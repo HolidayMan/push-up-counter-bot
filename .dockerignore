@@ -5,3 +5,5 @@
 !bot/schema.sql
 !tests/
 !tests/*.py
+!bot/static/
+!bot/static/**
