@@ -30,42 +30,40 @@ class ReviewTest(unittest.TestCase):
         count.assert_not_called()
 
     def test_confirmed_pushup_set_wins_over_isolated_squat_like_setup(self):
+        self.classify.return_value = {
+            "status": "estimated",
+            "exercise": "squat",
+            "estimate": 1,
+        }
         pushups = {"status": "counted", "count": 26}
-        for squat in (
-            {"status": "estimated", "exercise": "squat", "estimate": 1},
-            {
-                "status": "unresolved",
-                "reason": "mixed_exercises",
-                "candidate_squat_count": 1,
-            },
-        ):
-            self.classify.return_value = squat
-            with patch("pushup_counter.count_video", return_value=pushups):
-                result = best_effort_count(Path("video.mp4"), "offline", Path("cache"))
-            self.assertEqual(result, dict(pushups, exercise="pushup"))
+        with patch("pushup_counter.count_video", return_value=pushups):
+            result = best_effort_count(Path("video.mp4"), "offline", Path("cache"))
+        self.assertEqual(result, dict(pushups, exercise="pushup"))
+
+    def test_confirmed_pushups_win_over_overlapping_squat_candidates(self):
+        pushups = {"status": "counted", "count": 3, "end_times_s": [2, 4, 6]}
+        overlapping = {
+            "status": "unresolved",
+            "reason": "mixed_exercises",
+            "candidate_squat_intervals_s": [(0.5, 2), (3, 5)],
+        }
+        self.classify.return_value = overlapping
+        with patch("pushup_counter.count_video", return_value=pushups):
+            result = best_effort_count(Path("video.mp4"), "offline", Path("cache"))
+        self.assertEqual(result, dict(pushups, exercise="pushup"))
 
     def test_mixed_exercise_stays_unresolved(self):
-        result = {"status": "unresolved", "reason": "mixed_exercises"}
+        result = {
+            "status": "unresolved",
+            "reason": "mixed_exercises",
+            "candidate_squat_intervals_s": [(0, 1), (2, 3)],
+        }
         self.classify.return_value = result
-        with patch("pushup_counter.count_video") as count:
+        pushups = {"status": "counted", "count": 4, "end_times_s": [5, 6, 7, 8]}
+        with patch("pushup_counter.count_video", return_value=pushups):
             self.assertEqual(
                 best_effort_count(Path("video.mp4"), "offline", Path("cache")), result
             )
-        count.assert_not_called()
-
-    def run_readings(self, readings):
-        with tempfile.TemporaryDirectory() as work:
-            root = Path(work)
-            with (
-                patch("pushup_counter.count_video", side_effect=readings) as count,
-                patch("bot.analysis.subprocess.run") as sample,
-            ):
-                result = best_effort_count(root / "video.mp4", "api", root)
-        return (
-            result,
-            [c.kwargs["backend"] for c in count.call_args_list],
-            sample.call_count,
-        )
 
     def test_api_only_on_disagreement(self):
         counted = {"status": "counted", "count": 44}

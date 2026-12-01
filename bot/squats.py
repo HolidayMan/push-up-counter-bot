@@ -272,7 +272,9 @@ def classify_squats(path):
         return {
             "status": "unresolved",
             "reason": "mixed_exercises",
-            "candidate_squat_count": len(cycles),
+            "candidate_squat_intervals_s": [
+                (cycle.start / FPS, cycle.end / FPS) for cycle in cycles
+            ],
         }
     if len(cycles) >= 2 and any(
         not any(legs[frame]) for frame in range(cycles[0].start, cycles[-1].end)
