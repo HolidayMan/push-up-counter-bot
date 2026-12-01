@@ -12,7 +12,7 @@ from psycopg.conninfo import make_conninfo
 
 from bot.__main__ import analyze_job, deliver
 from bot.handlers import handle
-from bot.ledger import complete, connect, delete_own_set, initialize, progress
+from bot.ledger import complete, connect, delete_own_set, initialize, post, progress
 from bot.telegram import TelegramError
 
 ZONE = ZoneInfo("Europe/Warsaw")
@@ -207,7 +207,10 @@ class BotTest(unittest.TestCase):
         while self.db.execute("SELECT count(*) FROM outbox").fetchone()["count"]:
             deliver(api, self.db)
         self.assertTrue(
-            any(reply["text"] == "Засчитано отжиманий: 35." for reply in api.sent)
+            any(
+                reply["text"] == "Засчитано отжиманий: 35. Количество приблизительное."
+                for reply in api.sent
+            )
         )
         ranking = api.sent[-1]["text"]
         self.assertIn("2. Person 12 — всего 25 · цель не задана", ranking)
@@ -403,9 +406,60 @@ class BotTest(unittest.TestCase):
             self.db.execute("SELECT count(*) FROM outbox").fetchone()["count"], 2
         )
 
+    def test_confirmed_count_reacts_once_after_retry_and_credits_once(self):
+        mid = self.send(video=True, topic=23)
+        api = Mock()
+        deliver(api, self.db)
+        api.call.assert_not_called()
+        job = self.db.execute("SELECT * FROM sets").fetchone()
+        result = {"status": "counted", "count": 12, "quorum": {"confirmations": 2}}
+        complete(self.db, job, result, -42)
+        complete(self.db, job, result, -42)
+        api.call.side_effect = TelegramError(429, delay=20)
+        deliver(api, self.db)
+        self.assertEqual(api.call.call_count, 1)
+        deliver(api, self.db)
+        self.assertEqual(api.call.call_count, 1)
+        self.db.execute("UPDATE outbox SET ready=0")
+        api.call.side_effect = None
+        api.call.return_value = True
+        deliver(api, self.db)
+        deliver(api, self.db)
+        self.assertEqual(api.call.call_count, 2)
+        api.call.assert_called_with(
+            "setMessageReaction",
+            chat_id=-42,
+            message_id=mid,
+            reaction=[{"type": "emoji", "emoji": "👍"}],
+        )
+        self.assertEqual(progress(self.db, 11, "2026-03-28")["total"], 12)
+        detail = self.db.execute("SELECT detail FROM sets").fetchone()["detail"]
+        self.assertEqual(json.loads(detail)["count_confidence"], "high")
+
+    def test_reaction_rejection_preserves_credit_without_chat_reply(self):
+        self.send(video=True)
+        job = self.db.execute("SELECT * FROM sets").fetchone()
+        complete(
+            self.db,
+            job,
+            {"status": "counted", "count": 12, "quorum": {"confirmations": 2}},
+            -42,
+        )
+        api = Mock()
+        api.call.side_effect = TelegramError(400, description="REACTION_INVALID")
+        deliver(api, self.db)
+        deliver(api, self.db)
+        self.assertEqual(api.call.call_count, 1)
+        self.assertEqual(api.call.call_args.args, ("setMessageReaction",))
+        self.assertEqual(
+            self.db.execute("SELECT failed FROM outbox").fetchone()["failed"], 1
+        )
+        self.assertEqual(progress(self.db, 11, "2026-03-28")["total"], 12)
+
     def test_status_edited_after_restart_and_edit_retry(self):
         mid = self.send(video=True, group=True)
         job = self.db.execute("SELECT * FROM sets").fetchone()
+        post(self.db, -42, "Считаю повторы…", reply=mid, track_status=True)
         api = Mock()
         api.call.return_value = {"message_id": 321}
         deliver(api, self.db)
@@ -511,6 +565,7 @@ class BotTest(unittest.TestCase):
 
     def test_deleted_status_replaced_with_result(self):
         mid = self.send(video=True, group=True)
+        post(self.db, -42, "Считаю повторы…", reply=mid, track_status=True)
         api = Mock()
         api.call.side_effect = [
             {"message_id": 301},

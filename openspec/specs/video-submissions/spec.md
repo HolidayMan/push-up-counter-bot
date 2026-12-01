@@ -11,7 +11,7 @@ The bot SHALL accept video notes and regular videos in the configured group. It 
 #### Scenario: Another participant forwards a set
 
 - **WHEN** Alex forwards a video Sam originally sent yesterday
-- **THEN** the bot credits the credited count to Sam for yesterday and replies in the submission chat.
+- **THEN** the bot credits the count to Sam for yesterday and notifies the submission chat according to the count decision.
 
 #### Scenario: The author is hidden
 
@@ -34,12 +34,17 @@ The ledger SHALL prevent repeat credit from redelivered updates, forwarded copie
 
 ### Requirement: Report the decision in one reply
 
-The bot SHALL apply both confirmed counts and numerical estimates to the ledger and SHALL edit its counting reply with the result when that reply was delivered.
+The bot SHALL credit confirmed counts and numerical estimates once. For a new submission with a positive count confirmed by at least two recognition methods and free of technical errors, the bot SHALL react with 👍 to the submitted video. The bot SHALL reply with the credited count for estimates and explain uncredited outcomes. An existing counting message from a previous deployment SHALL be edited with the result.
+
+#### Scenario: Confirm a count
+
+- **WHEN** a video yields a positive count with at least two confirmations and no technical error
+- **THEN** the bot adds 👍 to the video, credits the count once and leaves the count available in REPS.
 
 #### Scenario: An estimate is returned
 
-- **WHEN** analysis produces an estimate while a counting reply is visible
-- **THEN** the group reply names the credited exercise and count without a confidence label, and the ledger credits the estimated reps to the original participant exactly once.
+- **WHEN** analysis produces an estimate
+- **THEN** the bot posts one reply with the exercise, credited count and an indication that it is approximate.
 
 #### Scenario: An ambiguous recording needs review
 
@@ -50,6 +55,11 @@ The bot SHALL apply both confirmed counts and numerical estimates to the ledger 
 
 - **WHEN** a submission is declined
 - **THEN** its reply explains the reason supported by the available evidence.
+
+#### Scenario: Telegram declines the reaction
+
+- **WHEN** Telegram permanently rejects the reaction
+- **THEN** the credit remains in REPS and delivery is recorded as failed without posting a text count.
 
 ### Requirement: Configure the paid visual review model
 

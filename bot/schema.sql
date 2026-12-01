@@ -69,3 +69,4 @@ CREATE TABLE IF NOT EXISTS outbox (
     ready double precision NOT NULL DEFAULT 0, failed integer NOT NULL DEFAULT 0,
     status_for bigint UNIQUE REFERENCES sets(mid)
 );
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS react boolean NOT NULL DEFAULT false;

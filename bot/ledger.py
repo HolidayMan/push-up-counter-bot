@@ -650,7 +650,17 @@ def set_goal(db, uid, day, target, exercise="pushup"):
     return effective
 
 
-def post(db, chat, text, *, buttons=None, reply=None, topic=None, track_status=False):
+def post(
+    db,
+    chat,
+    text,
+    *,
+    buttons=None,
+    reply=None,
+    topic=None,
+    track_status=False,
+    react=False,
+):
     data = {"chat_id": chat, "text": text}
     if buttons:
         data["reply_markup"] = {"inline_keyboard": buttons}
@@ -662,9 +672,9 @@ def post(db, chat, text, *, buttons=None, reply=None, topic=None, track_status=F
     if topic:
         data["message_thread_id"] = topic
     db.execute(
-        """INSERT INTO outbox(payload,status_for) VALUES (%s,%s)
-           ON CONFLICT(status_for) DO UPDATE SET payload=excluded.payload, failed=0""",
-        (json.dumps(data), reply if track_status else None),
+        """INSERT INTO outbox(payload,status_for,react) VALUES (%s,%s,%s)
+           ON CONFLICT(status_for) DO UPDATE SET payload=excluded.payload, react=excluded.react, failed=0""",
+        (json.dumps(data), reply if track_status else None, react),
     )
 
 
@@ -763,7 +773,33 @@ def complete(db, job, result, chat):
     }:
         status = "error"
     credited = status in {"counted", "estimated"}
+    confirmations = (result.get("quorum") or {}).get("confirmations")
+    high_confidence = (
+        status == "counted"
+        and reps > 0
+        and type(confirmations) is int
+        and confirmations >= 2
+        and not result.get("technical_errors")
+    )
     squat_credit = credited and exercise == "squat"
+    detail = {
+        key: result[key]
+        for key in (
+            "exercise",
+            "exercise_variant",
+            "end_times_s",
+            "bottom_times_s",
+            "classification_source",
+            "motion_fallback",
+            "quorum",
+            "reason",
+            "sample_counts",
+            "method",
+        )
+        if key in result
+    }
+    if credited:
+        detail["count_confidence"] = "high" if high_confidence else "limited"
     stored_status = status
     if squat_credit:
         stored_status = "unresolved"
@@ -783,24 +819,7 @@ def complete(db, job, result, chat):
                 stored_status,
                 reps if credited and not squat_credit else None,
                 estimate if status == "estimated" and not squat_credit else None,
-                json.dumps(
-                    {
-                        k: result[k]
-                        for k in (
-                            "exercise",
-                            "exercise_variant",
-                            "end_times_s",
-                            "bottom_times_s",
-                            "classification_source",
-                            "motion_fallback",
-                            "quorum",
-                            "reason",
-                            "sample_counts",
-                            "method",
-                        )
-                        if k in result
-                    }
-                ),
+                json.dumps(detail),
                 job["mid"],
             ),
         )
@@ -818,6 +837,8 @@ def complete(db, job, result, chat):
                 reconcile_completed_rest(db, job["uid"], job["day"])
                 exercise_label = "приседаний" if squat_credit else "отжиманий"
                 label = f"Засчитано {exercise_label}: {reps}."
+                if status == "estimated":
+                    label += " Количество приблизительное."
             elif status == "unresolved":
                 label = f"Подход не засчитан: {_unresolved_reason(result)}."
             elif status == "duplicate":
@@ -834,5 +855,11 @@ def complete(db, job, result, chat):
                 ).fetchone()["name"]
                 label += f" Участник: {name}."
             post(
-                db, chat, label, reply=job["mid"], topic=job["topic"], track_status=True
+                db,
+                chat,
+                label,
+                reply=job["mid"],
+                topic=job["topic"],
+                track_status=True,
+                react=high_confidence,
             )

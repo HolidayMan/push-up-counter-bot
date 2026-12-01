@@ -705,6 +705,7 @@ def _admin_submission(row, group):
     if isinstance(reason, str) and reason.startswith("unreadable_video:"):
         reason = "unreadable_video"
     exercise = row["exercise"] or detail.get("exercise")
+    confidence = detail.get("count_confidence")
     return {
         "id": row["mid"],
         "person": row["name"],
@@ -716,6 +717,7 @@ def _admin_submission(row, group):
         "reason": reason
         if isinstance(reason, str) and reason in ADMIN_REASONS
         else None,
+        "count_confidence": confidence if confidence in ("high", "limited") else None,
         "votes": {
             name: count
             for name in ("pose", "motion", "vision")

@@ -3,7 +3,6 @@
 ## Purpose
 
 Give verified Telegram group members access to their exercise diary, personal goals, rest and training schedules, Daily streak calendar and group rankings.
-
 ## Requirements
 ### Requirement: View the group diary and manage personal goals
 
@@ -208,3 +207,12 @@ The Mini App SHALL follow the device color scheme and expose streaks only for pa
 
 - **WHEN** the device changes between light and dark appearance
 - **THEN** the interface switches palette and workout symbols remain visible.
+
+### Requirement: Show the count confidence in operations
+
+The owner operations view SHALL show the confidence grade for recently credited submissions with a recorded grade.
+
+#### Scenario: Inspect a credited submission
+
+- **WHEN** the owner inspects a recent set for which the bot recorded a confidence grade
+- **THEN** the operations view shows the grade alongside the credited count and available recognition votes.

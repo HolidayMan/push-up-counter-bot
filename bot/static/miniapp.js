@@ -575,12 +575,14 @@ function adminEntry(entry, formatter) {
   const outcome = Object.hasOwn(adminStatuses, status) ? adminStatuses[status] : "Нет результата";
   const explanation = Object.hasOwn(adminReasons, reason) ? adminReasons[reason] :
     status === "error" ? "Видео не удалось обработать." : "";
+  const confidence = { high: "Высокая уверенность", limited: "Ограниченная уверенность" }[entry.count_confidence];
   const measurements = [["pose", "Поза"], ["motion", "Движение"], ["vision", "Визуальная проверка"]]
     .filter(([key]) => Number.isFinite(votes?.[key])).map(([key, label]) => label + " " + votes[key]);
   return `<li class="line"><span><strong>${escapeHtml(person)}</strong> · ${exercises[exercise] ?? "Упражнение не определено"}</span>
     <strong>${reps == null ? "" : escapeHtml(reps) + " повт. · "}${outcome}</strong>
     ${receivedAt != null ? `<small class="muted">В группе: ${formatter.format(new Date(receivedAt * 1000))}</small>` : ""}
     ${explanation ? `<small>${explanation}</small>` : ""}
+    ${confidence ? `<small class="muted">${confidence}</small>` : ""}
     ${measurements.length ? `<small class="muted">${measurements.join(" · ")}</small>` : ""}
     ${isTelegramVideoLink(entry.video_url) ? `<small><a data-telegram href="${escapeHtml(entry.video_url)}">Открыть в Telegram</a></small>` : ""}</li>`;
 }
@@ -589,7 +591,7 @@ function adminSummary({ timezone, revision, queue, outbox, processing, recent })
   return `${revision ? `<p class="muted">Версия бота ${escapeHtml(revision)}</p>` : ""}
     <h2>Очередь</h2>${adminCounts([
       ["Видео в очереди", queue.pending], ["На повторной обработке", queue.retries],
-      ["Ответы в очереди", outbox.pending], ["Ошибки доставки", outbox.failed],
+      ["Уведомления в очереди", outbox.pending], ["Ошибки доставки", outbox.failed],
     ])}
     <h2>Результаты обработки</h2>
     <p class="muted">${formatDate(processing.start)} — ${formatDate(processing.end)} · Сохранённые отправки по дате появления в группе</p>
