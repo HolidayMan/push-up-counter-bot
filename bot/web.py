@@ -260,17 +260,31 @@ def _rest_day_sql(uid, day):
     )
 
 
-def _ranking(db, exercise, start, end):
+def _ranking(db, exercise, start, end, sort_by):
+    combined = exercise == "all"
+    exercises = list(GOAL_TABLES) if combined else [exercise]
+    goals = sql.SQL(" UNION ALL ").join(
+        sql.SQL("SELECT {exercise} AS exercise,uid,day,target FROM {table}").format(
+            exercise=sql.Literal(key), table=sql.Identifier(GOAL_TABLES[key])
+        )
+        for key in exercises
+    )
+    secondary = "squat" if sort_by == "pushup" else "pushup"
     # Five consecutive days span at most two quota weeks, so at least one is a training day.
     rows = db.execute(
         sql.SQL(
-            """WITH spans AS (
+            """WITH goal_rows AS ({goals}), spans AS (
                    SELECT uid,day::date AS from_day,target,
-                       LEAD(day::date,1,%s::date+1) OVER (PARTITION BY uid ORDER BY day) AS to_day
-                   FROM {goals} WHERE day<=%s
+                       LEAD(day::date,1,%s::date+1) OVER (
+                           PARTITION BY exercise,uid ORDER BY day
+                       ) AS to_day
+                   FROM goal_rows WHERE day<=%s
                ), scores AS (
-                   SELECT uid,SUM(reps) AS reps FROM credited_sets
-                   WHERE exercise=%s AND day BETWEEN %s AND %s GROUP BY uid
+                   SELECT uid,
+                       SUM(reps) FILTER (WHERE exercise='pushup') AS pushup,
+                       SUM(reps) FILTER (WHERE exercise='squat') AS squat
+                   FROM credited_sets
+                   WHERE exercise=ANY(%s) AND day BETWEEN %s AND %s GROUP BY uid
                ), participants AS (
                    SELECT uid FROM scores
                    UNION
@@ -285,16 +299,24 @@ def _ranking(db, exercise, start, end):
                        WHERE NOT {rest_day}
                    )
                )
-               SELECT p.uid AS id,p.name,COALESCE(s.reps,0) AS reps
+               SELECT p.uid AS id,p.name,
+                   COALESCE(s.pushup,0) AS pushup,COALESCE(s.squat,0) AS squat
                FROM participants JOIN people p USING(uid) LEFT JOIN scores s USING(uid)
-               ORDER BY reps DESC,p.name,p.uid LIMIT 100"""
+               ORDER BY {primary} DESC,{secondary} DESC,p.name,p.uid LIMIT 100"""
         ).format(
-            goals=sql.Identifier(GOAL_TABLES[exercise]),
+            goals=goals,
+            primary=sql.Identifier(sort_by),
+            secondary=sql.Identifier(secondary),
             rest_day=_rest_day_sql(uid=sql.SQL("g.uid"), day=sql.SQL("d.day")),
         ),
-        (end, end, exercise, start, end, start, start),
+        (end, end, exercises, start, end, start, start),
     )
-    return [dict(row, rank=rank) for rank, row in enumerate(rows, 1)]
+    if combined:
+        return [dict(row, rank=rank) for rank, row in enumerate(rows, 1)]
+    return [
+        {"id": row["id"], "name": row["name"], "reps": row[exercise], "rank": rank}
+        for rank, row in enumerate(rows, 1)
+    ]
 
 
 def _chart(db, uid, end):
@@ -381,8 +403,11 @@ def _period_calendar(db, uid, start, end):
 
 def dashboard(db, group, user, today, query):
     exercise = query.get("exercise", "pushup")
-    if exercise not in GOAL_TABLES:
+    if exercise != "all" and exercise not in GOAL_TABLES:
         raise RequestError(400, "invalid_exercise")
+    sort_by = query.get("sort", "pushup") if exercise == "all" else exercise
+    if sort_by not in GOAL_TABLES:
+        raise RequestError(400, "invalid_sort")
     start, end = _period(query, today)
     day = today.isoformat()
     viewer = {"id": user["id"], "name": _name(user)}
@@ -445,7 +470,7 @@ def dashboard(db, group, user, today, query):
         "history": history,
         "next_history": next_history,
         "chart": _chart(db, uid, end),
-        "ranking": _ranking(db, exercise, start, end),
+        "ranking": _ranking(db, exercise, start, end, sort_by),
     }
 
 
