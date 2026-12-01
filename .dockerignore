@@ -3,3 +3,5 @@
 !bot/
 !bot/*.py
 !bot/schema.sql
+!tests/
+!tests/*.py
