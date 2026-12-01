@@ -20,35 +20,36 @@ HELP = (
 
 def stats_text(db, uid, day):
     s = progress(db, uid, day)
-    parts = [f"Сегодня: {s['today']}. Всего: {s['total']}."]
+    today = f"Сегодня: {s['today']}"
     if s["target"]:
-        parts += [
-            f"Цель: {s['target']}. "
-            + (
-                f"Осталось сегодня: {s['remaining']}."
-                if s["remaining"]
-                else "Цель выполнена."
-            ),
+        parts = [
+            f"{today} из {s['target']}.",
+            f"Осталось сегодня: {s['remaining']}."
+            if s["remaining"]
+            else "Цель выполнена.",
             f"Долг за прошлые дни: {s['debt']}.",
         ]
     else:
-        parts.append("Дневная цель пока не задана. Пример: /goal 100")
+        parts = [f"{today}.", "Дневная цель пока не задана."]
+    parts.append(f"Всего: {s['total']}.")
     return "\n".join(parts)
 
 
 def leaderboard(db, day, page):
     rows = db.execute(
         """SELECT p.name,COALESCE(SUM(s.reps),0) AS total,
-        COALESCE(SUM(CASE WHEN s.day=%s THEN s.reps END),0) AS today
+        COALESCE(SUM(CASE WHEN s.day=%s THEN s.reps END),0) AS today,
+        (SELECT target FROM goals WHERE uid=p.uid AND day<=%s ORDER BY day DESC LIMIT 1) AS target
         FROM people p LEFT JOIN sets s ON p.uid=s.uid AND s.status='counted' AND s.day<=%s
         GROUP BY p.uid ORDER BY total DESC,today DESC,p.name,p.uid LIMIT 16 OFFSET %s""",
-        (day, day, page * 15),
+        (day, day, day, page * 15),
     ).fetchall()
-    lines = ["Лидеры · всего / сегодня"]
-    lines += [
-        f"{page * 15 + i}. {r['name']} — {r['total']} / {r['today']}"
-        for i, r in enumerate(rows[:15], 1)
-    ]
+    lines = ["Лидеры"]
+    for rank, row in enumerate(rows[:15], page * 15 + 1):
+        today = str(row["today"])
+        if row["target"] is not None:
+            today += f" из {row['target']}"
+        lines.append(f"{rank}. {row['name']} — всего {row['total']} · сегодня {today}")
     pages = []
     if page:
         pages.append({"text": "←", "callback_data": f"top:{page - 1}"})
@@ -73,7 +74,7 @@ def handle(db, update, *, group, zone, username):
             or (not callback and msg.get("sender_chat"))
         ):
             return
-        words = (msg.get("text") or "").split()
+        words = [] if callback else (msg.get("text") or "").split()
         cmd, _, mention = (words[0].lower() if words else "").partition("@")
         if mention and mention != username.lower():
             return
@@ -128,9 +129,10 @@ def handle(db, update, *, group, zone, username):
         name = " ".join(
             (author.get(k) or "").strip() for k in ("first_name", "last_name")
         ).strip()
+        name = " ".join((name or str(author["id"])).split())[:100]
         db.execute(
             "INSERT INTO people VALUES(%s,%s) ON CONFLICT(uid) DO UPDATE SET name=excluded.name",
-            (author["id"], " ".join((name or str(author["id"])).split())[:100]),
+            (author["id"], name),
         )
         if submission:
             db.execute(
@@ -190,5 +192,8 @@ def handle(db, update, *, group, zone, username):
                 )
         else:
             answer = HELP
+        if action in ("me", "goal"):
+            requester = f"@{actor['username']}" if actor.get("username") else name
+            answer = f"{requester}\n{answer}"
         post(db, cid, answer, buttons=buttons, topic=topic)
         return callback.get("id")
