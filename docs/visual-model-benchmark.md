@@ -1,0 +1,38 @@
+# Visual review model benchmark
+
+On December 1, 2026, we selected `gpt-6.1-terra` for the bot's paid review. It confirmed the human count on all three original recordings that needed review, including the clip where the athlete repeatedly disappears below the frame. Seven other originals received a confirmed local count before the API step.
+
+## Original recordings
+
+The ten private clips have independently entered human counts. We matched clips by content hash and scored the final number the bot would credit, including labelled estimates. An unresolved clip earns no credit and misses its human count. Luna and Terra used the same bot pipeline and pinned engine. The Astra column reuses the earlier run on the same recordings. The Decisions columns show experimental outputs, with the seven local results retained for the full-set comparison.
+
+| Route | Original 07 (19) | Original 09 (25) | Original 10 (30) | Exact credits, all ten | Standard USD, all ten¹ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Local only | 19 (estimate) | Unresolved | Unresolved | 8/10 | 0 |
+| Responses · Luna | 19 (estimate) | Unresolved | Unresolved | 8/10 | 0.02547 |
+| Responses · Terra | 19 | 25 | 30 | 10/10 | 0.12388 |
+| Responses · Astra | 19 | 25 | 30 | 10/10 | 0.86773 |
+| Decisions · Luna, count by interval | 11 | 18 | 6 | 7/10 | 0.00656 |
+| Decisions · Luna, choose a candidate | Abstained | Abstained | Abstained | 7/10² | 0.00182 |
+
+¹ The comparison values metered input and output at Standard rates before cache adjustments. Historic Astra logs only retain aggregate input and output. Applying cache reads and writes to the new Responses runs gives $0.02810 for Luna and $0.14255 for Terra. Terra made ten requests across the three paid clips, at $0.04462, $0.04812 and $0.04982 respectively after cache adjustments. The seven locally confirmed clips used zero API tokens. See [OpenAI pricing](https://developers.openai.com/api/docs/pricing).
+
+² This column measures a direct replacement without escalation. The arbiter made no decision on the three disputed cases. An additional local-estimate fallback could still credit 19 on original 07. The arbiter cost $0.00224 after cache writes. The interval run had no cache reads or writes.
+
+## What the models saw
+
+The Responses pipeline analyzes pose and motion on the host first. When local evidence is inconclusive, it sends sampled frames to specialized visual judges. Each recording can trigger multiple requests, including checks for activity, occlusion and completed cycles. Local resampling can still supply an estimate when a usable review is unavailable.
+
+We tested two separate [Decisions API](https://developers.openai.com/api/docs/guides/decisions) prompts with Luna. One counted completed repetitions in three-second windows using eight frames per second and neighboring frames for context. The other inspected time-space images sampled at 16 fps and chose among local candidates, nearby counts, zero and abstention. Both protocols omitted human counts from the prompts. The interval method counted two repetitions on an ambiguous cropped control and correctly returned zero on a static plank. The candidate method abstained on both controls, even though zero was available.
+
+## Additional checks
+
+| Recording | Reference | Luna Responses | Terra Responses |
+| --- | --- | --- | --- |
+| Unidentified silhouette that returns five times | Abstain | Unresolved | Unresolved |
+| Cropped view with visible arm and five identifiable repetitions | 5 | 5 confirmed | 5 confirmed |
+| Separate 52-second submission | No independent human count | 42 estimated, $0.01011 | 42 confirmed, $0.07140 |
+
+On the 52-second submission, the pose detector counted 44 and motion counted 42. Terra agreed with motion. The earlier Astra run also confirmed 42 and cost $0.42244 before cache adjustments. The two fresh costs in the table include reported cache reads and writes. The additional recordings are excluded from the ten-original accuracy and cost totals.
+
+These ten originals are a small, known benchmark. Only three of them discriminate between paid models. Treat the observed request counts, accuracy and cost per clip as measurements on this set.

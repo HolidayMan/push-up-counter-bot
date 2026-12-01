@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 # Keep the development template independent of any deployment shell environment.
-unset TELEGRAM_BOT_TOKEN GROUP_CHAT_ID OPENAI_API_KEY COUNTER_BACKEND POSTGRES_PASSWORD BOT_TIMEZONE
+unset TELEGRAM_BOT_TOKEN GROUP_CHAT_ID OPENAI_API_KEY OPENAI_VISION_MODEL COUNTER_BACKEND POSTGRES_PASSWORD BOT_TIMEZONE
 export BOT_REVISION=dev
 compose() { docker compose -p push-up-counter-dev --env-file .env.dev "$@"; }
 

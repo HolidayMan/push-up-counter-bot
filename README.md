@@ -5,7 +5,7 @@ A Telegram group bot that counts push-ups in video notes and regular videos. The
 ## Group setup
 
 1. Add your bot to the group. Make it a group administrator or disable privacy mode in BotFather and re-add the bot so it receives ordinary videos.
-2. Copy `.env.example` to `.env`, restrict it with `chmod 600 .env`, and fill in the bot token, signed group ID, a randomly generated database password and the OpenAI API key. The API backend uses selected frames for visual review. Set `COUNTER_BACKEND=offline` to use only local pose and motion analysis.
+2. Copy `.env.example` to `.env`, restrict it with `chmod 600 .env`, and fill in the bot token, signed group ID, a randomly generated database password and the OpenAI API key. The API backend uses selected frames for visual review. Set `OPENAI_VISION_MODEL` to choose a model for this step. An unset or blank value uses `gpt-6.1-terra`. See the [accuracy and cost benchmark](docs/visual-model-benchmark.md) for the comparison. Set `COUNTER_BACKEND=offline` to use only local pose and motion analysis.
 3. Run `docker compose up -d --build --wait`. The app creates its schema on startup. A new volume starts with no participants, goals or sets. Scoring begins with submissions received from the configured group after first startup.
 4. Each participant can set their goal with `/goal 100`. The bot also accepts videos from participants who have not yet set a goal.
 
@@ -37,7 +37,7 @@ On a host with Git, Docker Compose, OpenSSH, sudo and flock installed:
 2. Install `deploy/receive-release.sh` as `/usr/local/sbin/pushup-counter-release`, owned by root and executable. Create a dedicated `pushup-deploy` user. Give it a dedicated SSH public key with the authorized_keys options `restrict,command="sudo -n /usr/local/sbin/pushup-counter-release"`. Its only sudoers entry is `pushup-deploy ALL=(root) NOPASSWD: /usr/local/sbin/pushup-counter-release ""`.
 3. Configure the GitHub `production` environment to accept only the `main` branch. Set environment secrets `DEPLOY_HOST`, `DEPLOY_KEY` (the dedicated private key) and `DEPLOY_KNOWN_HOSTS` (the matching host and verified SSH host public key). The bot token, API key and database password stay on the server.
 
-Deployment logs are in GitHub Actions. The last successful revision is in `/opt/push-up-counter-bot/running-revision`. To inspect the running stack, use `docker compose --env-file ../.env ps` in the app checkout. After changing credentials or the backend, run `BOT_REVISION=$(cat ../running-revision) docker compose --env-file ../.env up -d --no-build --wait bot` there. Use PostgreSQL's `pg_dump` to back up the ledger.
+Deployment logs are in GitHub Actions. The last successful revision is in `/opt/push-up-counter-bot/running-revision`. To inspect the running stack, use `docker compose --env-file ../.env ps` in the app checkout. After changing credentials, the backend or the review model, run `BOT_REVISION=$(cat ../running-revision) docker compose --env-file ../.env up -d --no-build --wait bot` there. Use PostgreSQL's `pg_dump` to back up the ledger.
 
 ## Develop with your own Telegram bot
 
@@ -47,7 +47,7 @@ For an interactive trial:
 
 1. Create a separate bot with [BotFather](https://t.me/BotFather) and add it to a group you control. Enable access to ordinary messages as described under Group setup. Each bot token can have one polling process.
 2. Run `./dev init`. It generates a local database password and writes a private, Git-ignored `.env.dev`. Enter your bot's token and signed group ID there. For a private supergroup link of the form `https://t.me/c/1234567890/42`, the Bot API chat ID is `-1001234567890`. The final path component identifies the message.
-3. Run `./dev up`. This builds the app from your checkout and starts the `push-up-counter-dev` Compose project with its own PostgreSQL and cache volumes. The default development backend runs on CPU. To exercise visual review, put your own API key and `COUNTER_BACKEND=api` in `.env.dev` and run `./dev up` again.
+3. Run `./dev up`. This builds the app from your checkout and starts the `push-up-counter-dev` Compose project with its own PostgreSQL and cache volumes. The default development backend runs on CPU. To exercise visual review, put your own API key and `COUNTER_BACKEND=api` in `.env.dev` and run `./dev up` again. You can also set `OPENAI_VISION_MODEL` in that file.
 4. Send `/goal 10` in your group, then submit a short video note. Check the edited result with `/me` and `/top`. Forward the same video again to exercise duplicate detection.
 5. Use `./dev logs` for the bot's logs and `./dev up` to rebuild after a code change. `./dev down` stops the local project and preserves its data.
 
