@@ -206,6 +206,22 @@ function attendanceForm(data) {
     ${formStatus("training-attendance")}
   </form>`;
 }
+const goalLabels = {
+  complete: "★ Цель выполнена", pending: "В процессе", missed: "Цель не выполнена",
+  rest: "День отдыха", none: "Без цели",
+};
+function dailyStatus(entry) {
+  return entry.status === "complete" && entry.done < entry.target ? "★ Засчитана тренировка" : goalLabels[entry.status];
+}
+function goalHistory(days) {
+  if (!days.length) return "";
+  const streak = days.at(-1).streak;
+  const unit = new Intl.PluralRules("ru").select(streak);
+  const dayWord = { one: "день", few: "дня" }[unit] ?? "дней";
+  return `<details class="panel goal-history"><summary>Серия · <b>${streak} ${dayWord}</b></summary>
+    ${days.slice().reverse().map((entry) => `<div class="line"><span>${formatDate(entry.day)}</span>
+      <span>${dailyStatus(entry)}${entry.target ? " · " + entry.done + "/" + entry.target : ""}</span></div>`).join("")}</details>`;
+}
 function dashboard(data) {
   const restDay = state.periods.stats === "day" && data.period_rest_days?.length > 0;
   const attendedDay = state.periods.stats === "day" && data.period_training_attendance?.length > 0;
@@ -214,10 +230,16 @@ function dashboard(data) {
     return exercise.period_done > 0 || exercise.period_target > 0 || data.history.some((set) => set.exercise === key);
   });
   const amounts = Object.values(data.exercises);
-  const target = amounts.reduce((sum, exercise) => sum + exercise.period_target, 0);
-  const done = amounts.reduce((sum, exercise) => sum + exercise.period_done, 0);
-  const fulfilled = amounts.reduce((sum, exercise) => sum + exercise.period_fulfilled, 0);
+  const days = data.goal_days ?? [];
+  const selected = days.filter((entry) => entry.day >= data.start && entry.day <= data.end);
+  const target = selected.reduce((sum, entry) => sum + entry.target, 0);
+  const done = target ? selected.reduce((sum, entry) => sum + entry.done, 0) :
+    amounts.reduce((sum, exercise) => sum + exercise.period_done, 0);
+  const fulfilled = selected.reduce((sum, entry) =>
+    sum + (entry.status === "complete" ? entry.target : entry.done), 0);
   const remaining = target - fulfilled;
+  const completed = state.periods.stats === "day" && selected.at(-1)?.status === "complete";
+  const periodName = state.periods.stats === "week" ? "неделю" : "день";
   const cards = active.map(([key, name]) => {
     const exercise = data.exercises[key];
     const remaining = Math.max(0, exercise.period_target - exercise.period_fulfilled);
@@ -240,12 +262,15 @@ function dashboard(data) {
   }).join("") : "";
   const unclassified = data.history.filter((set) => !exercises[set.exercise]);
   return `<h1>Моя статистика</h1>${periodControls(data)}
-    <section class="hero"><strong>Сделано за ${state.periods.stats === "week" ? "неделю" : "день"}</strong>
-      <div class="big">${done}</div>${target ? meter(fulfilled, target) +
-        `<div class="hero-progress">
-          <small>Выполнено ${Math.round(100 * fulfilled / target)}% цели</small>
-          <small>Осталось <b>${remaining}</b> повт.</small>
-        </div>` : ""}${restSummary(data)}${trainingSummary(data)}</section>
+    <section class="hero${completed ? " goal-complete" : ""}"><strong>${completed ? "★ Цель выполнена!" :
+      target ? "К цели за " + periodName : "Сделано за " + periodName}</strong>
+      <div class="big">${completed ? selected.at(-1).actual : done}${target ?
+        ` <span class="goal-target">${completed ? "при цели" : "из"} ${target}</span>` : ""}</div>
+      ${completed ? "<small>Поздравляем! Дневная цель закрыта.</small>" : target ? meter(fulfilled, target) +
+        `<div class="hero-progress"><small>Выполнено ${Math.round(100 * fulfilled / target)}% цели</small>
+          <small>Осталось <b>${remaining}</b> повт.</small></div>` : ""}
+      ${restSummary(data)}${trainingSummary(data)}</section>
+    ${goalHistory(days)}
     ${attendanceForm(data)}
     ${debtCard(data)}
     ${cards ? `<h2>Упражнения</h2><div class="grid">${cards}</div>` :
@@ -323,7 +348,10 @@ function detail(data, { set, index, deleteConfirm = false }) {
 }
 function rankedName(member, viewer) {
   const you = String(member.id) === String(viewer.id) ? " · вы" : "";
-  return `${member.rank}. ${escapeHtml(member.name)}${you}`;
+  const goal = member.today_goal;
+  const status = goal ? `<small class="member-goal">Сегодня · ${goal.target ?
+    (goal.status === "complete" ? goal.actual : goal.done) + "/" + goal.target + (goal.status === "complete" ? " · " + dailyStatus(goal) : " · В процессе") : goalLabels[goal.status]}</small>` : "";
+  return `${member.rank}. ${escapeHtml(member.name)}${you}${status}`;
 }
 function combinedRanking(data) {
   const headings = Object.entries(exercises).map(([key, name]) => {
@@ -334,7 +362,7 @@ function combinedRanking(data) {
   return `<table class="ranking-table" aria-label="Повторения по участникам">
     <thead><tr><th scope="col">Участник</th>${headings}</tr></thead>
     <tbody>${data.ranking.map((member) => `<tr>
-      <th scope="row"><button data-member="${escapeHtml(member.id)}">${rankedName(member, data.user)} ›</button></th>
+      <th scope="row"><button data-member="${escapeHtml(member.id)}">${rankedName(member, data.user)}</button></th>
       ${Object.keys(exercises).map((key) => `<td>${member[key]}</td>`).join("")}</tr>`).join("")}</tbody>
     </table>`;
 }

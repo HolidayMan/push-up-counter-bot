@@ -465,7 +465,21 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(board["member"], {"id": 2, "name": "Two"})
         self.assertEqual(board["user"]["id"], 1)
         self.assertEqual(
-            board["ranking"], [{"id": 2, "name": "Two", "reps": 13, "rank": 1}]
+            board["ranking"],
+            [
+                {
+                    "id": 2,
+                    "name": "Two",
+                    "reps": 13,
+                    "rank": 1,
+                    "today_goal": {
+                        "done": 0,
+                        "actual": 0,
+                        "target": 25,
+                        "status": "pending",
+                    },
+                }
+            ],
         )
         self.assertEqual(board["chart"][-2]["squat"], 13)
         self.assertEqual(board["exercises"]["squat"]["total"], 13)
@@ -504,6 +518,85 @@ class DashboardTest(unittest.TestCase):
         self.assertNotIn("private-file-id", json.dumps(board))
         lifetime = dashboard(self.db, GROUP, user, today, {})
         self.assertEqual(lifetime["ranking"][0]["reps"], 20)
+
+    def test_daily_goal_history_is_independent_and_preserves_paused_streaks(self):
+        self.db.execute(
+            "INSERT INTO goals VALUES (1,'2026-03-23',10),(1,'2026-03-28',0),(1,'2026-03-29',10)"
+        )
+        self.db.execute(
+            "INSERT INTO squat_goals VALUES (1,'2026-03-23',10),(1,'2026-03-28',0),(1,'2026-03-29',10)"
+        )
+        self.db.execute("INSERT INTO rest_days VALUES (1,'2026-03-27')")
+        self.db.execute("INSERT INTO training_attendance VALUES (1,'2026-03-26')")
+        self.record(1, 1, "2026-03-25", "pushup", 30)
+        self.record(2, 1, "2026-03-25", "squat", 10)
+        self.record(3, 1, "2026-03-29", "pushup", 30)
+        board = dashboard(self.db, GROUP, {"id": 1}, date(2026, 3, 30), {})
+        days = board["goal_days"]
+        self.assertEqual(len(days), 7)
+        self.assertEqual(
+            [d["status"] for d in days],
+            ["missed", "complete", "complete", "rest", "none", "missed", "pending"],
+        )
+        self.assertEqual([d["streak"] for d in days], [0, 1, 2, 2, 2, 0, 0])
+        self.assertEqual(
+            (days[1]["done"], days[1]["actual"], days[1]["target"]), (20, 40, 20)
+        )
+        self.assertEqual((days[-2]["done"], days[-2]["actual"]), (10, 30))
+        historical = dashboard(
+            self.db,
+            GROUP,
+            {"id": 1},
+            date(2026, 3, 30),
+            {"period": "day", "date": "2026-03-26"},
+        )
+        self.assertEqual(historical["goal_days"][-1]["streak"], 2)
+        self.assertEqual(
+            historical["ranking"][0]["today_goal"],
+            {"done": 0, "actual": 0, "target": 20, "status": "pending"},
+        )
+
+    def test_today_goal_excludes_squats_without_a_squat_target_in_every_ranking(self):
+        self.db.execute("INSERT INTO goals VALUES (1,'2026-04-01',100)")
+        self.record(1, 1, "2026-04-01", "pushup", 40)
+        self.record(2, 1, "2026-04-01", "squat", 20)
+        expected = {"done": 40, "actual": 40, "target": 100, "status": "pending"}
+        for exercise in ("pushup", "squat", "all"):
+            with self.subTest(exercise=exercise):
+                board = dashboard(
+                    self.db, GROUP, {"id": 1}, date(2026, 4, 1), {"exercise": exercise}
+                )
+                self.assertEqual(board["ranking"][0]["today_goal"], expected)
+                self.assertEqual(
+                    {key: board["goal_days"][-1][key] for key in expected}, expected
+                )
+
+    def test_pending_today_and_corrected_sets_recompute_streak(self):
+        self.db.execute("INSERT INTO goals VALUES (1,'2026-03-30',10)")
+        self.record(1, 1, "2026-03-30", "pushup", 10)
+        self.record(2, 1, "2026-03-31", "pushup", 10)
+        self.record(3, 1, "2026-04-01", "squat", 100)
+        query = {"period": "day"}
+        board = dashboard(self.db, GROUP, {"id": 1}, date(2026, 4, 1), query)
+        self.assertEqual(
+            board["goal_days"][-1],
+            {
+                "day": "2026-04-01",
+                "status": "pending",
+                "done": 0,
+                "actual": 0,
+                "target": 10,
+                "streak": 2,
+            },
+        )
+        self.db.execute("UPDATE sets SET status='unresolved',reps=NULL WHERE mid=2")
+        corrected = dashboard(self.db, GROUP, {"id": 1}, date(2026, 4, 1), query)
+        self.assertEqual(corrected["goal_days"][-2]["status"], "missed")
+        self.assertEqual(corrected["goal_days"][-1]["streak"], 0)
+        self.assertEqual(
+            board["ranking"][0]["today_goal"],
+            {"done": 0, "actual": 0, "target": 10, "status": "pending"},
+        )
 
     def test_ranking_includes_goal_only_participants_for_the_effective_period(self):
         self.db.execute("INSERT INTO people VALUES (3,'Three'),(4,'Four'),(5,'Five')")
@@ -579,7 +672,15 @@ class DashboardTest(unittest.TestCase):
         )["ranking"]
         self.assertEqual(len(ranking), 100)
         self.assertEqual(
-            ranking[0], {"rank": 1, "id": 2, "name": "Two", "pushup": 0, "squat": 1}
+            ranking[0],
+            {
+                "rank": 1,
+                "id": 2,
+                "name": "Two",
+                "pushup": 0,
+                "squat": 1,
+                "today_goal": {"done": 0, "actual": 0, "target": 0, "status": "none"},
+            },
         )
 
     def test_rest_waives_historical_targets_and_preserves_credited_reps(self):
