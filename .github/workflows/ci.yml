@@ -4,12 +4,19 @@ on:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release tag to deploy (v followed by its CI run number)
+        required: true
+        type: string
 permissions:
   contents: read
 
 jobs:
   test:
     name: Tests
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -21,13 +28,40 @@ jobs:
           node-version: "22"
       - name: Check code and specifications
         run: pipx run --spec pre-commit==4.7.0 pre-commit run --all-files
+      - name: Test release and rollback handling
+        run: python3 -m unittest discover -s tests -p test_release.py -v
       - name: Run Docker and PostgreSQL integration tests
         run: ./dev test
 
-  deploy:
-    name: Deploy to Hetzner
+  release:
+    name: Tag the tested release
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Publish the release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="refs/tags/v$GITHUB_RUN_NUMBER"
+          existing=$(git ls-remote --refs origin "$tag")
+          if [[ -z "$existing" ]]; then
+            git push origin "$GITHUB_SHA:$tag"
+          elif [[ "$existing" != "$GITHUB_SHA"$'\t'"$tag" ]]; then
+            echo "Release tag $tag already points to another revision." >&2
+            exit 1
+          fi
+
+  deploy:
+    name: Deploy to Hetzner
+    needs: release
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'workflow_dispatch' || needs.release.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: production
@@ -35,12 +69,13 @@ jobs:
       group: hetzner-production
       cancel-in-progress: false
     steps:
-      - name: Deploy the tested commit
+      - name: Deploy the release
         shell: bash
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           umask 077
@@ -48,6 +83,15 @@ jobs:
           trap 'rm -rf "$sshdir"' EXIT
           printf '%s\n' "$DEPLOY_KEY" > "$sshdir/key"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$sshdir/known_hosts"
-          printf '%s\n' "$GITHUB_SHA" | ssh -T -o BatchMode=yes -o IdentitiesOnly=yes \
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ ! "$REQUESTED_VERSION" =~ ^v[1-9][0-9]*$ ]]; then
+              echo 'Enter a release tag in the form v<number>.' >&2
+              exit 2
+            fi
+            request="manual $REQUESTED_VERSION"
+          else
+            request="auto v$GITHUB_RUN_NUMBER $GITHUB_SHA"
+          fi
+          printf '%s\n' "$request" | ssh -T -o BatchMode=yes -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$sshdir/known_hosts" \
             -o ConnectTimeout=20 -o ServerAliveInterval=20 -i "$sshdir/key" "pushup-deploy@$DEPLOY_HOST"

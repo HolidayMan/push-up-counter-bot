@@ -3,9 +3,7 @@
 ## Purpose
 
 Exercise the group's scoring workflow locally and release tested monolithic builds.
-
 ## Requirements
-
 ### Requirement: Isolate local development
 
 Developers SHALL be able to run the bot and engine in one application container with a personal bot token, a local test group and an isolated PostgreSQL volume.
@@ -33,3 +31,17 @@ CI SHALL run the tests on pull requests targeting main. A successful push build 
 
 - **WHEN** startup fails during a release and there is a previously healthy application revision
 - **THEN** the deployment restores that revision with the existing PostgreSQL volume and reports failure.
+
+### Requirement: Deploy a selected version
+
+Operators SHALL be able to deploy a tagged main release through GitHub Actions while keeping the production ledger.
+
+#### Scenario: An operator selects a previous release
+
+- **WHEN** an operator dispatches the workflow on main with a valid release version
+- **THEN** the server deploys the corresponding revision with the existing PostgreSQL volume.
+
+#### Scenario: An operator enters an unknown release
+
+- **WHEN** the requested version does not resolve to a release tag on main
+- **THEN** the request fails before the application is switched.
