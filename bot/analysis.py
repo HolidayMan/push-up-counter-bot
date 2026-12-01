@@ -10,6 +10,22 @@ from bot.squats import classify_squats
 DEFAULT_VISION_MODEL = "gpt-6.1-terra"
 
 
+def _overlapping_pushup_estimate(local, intervals):
+    from pushup_counter.votes import event_match
+
+    evidence = local.get("evidence", {})
+    pose_ends = evidence.get("pose", {}).get("end_times_s", [])
+    motion_ends = evidence.get("motion", {}).get("end_times_s", [])
+    for start, stop in intervals:
+        pose = {"end_times_s": [end for end in pose_ends if start < end <= stop]}
+        motion = {"end_times_s": [end for end in motion_ends if start < end <= stop]}
+        # Two complete inter-rep periods corroborate a sequence inside the
+        # alleged single squat cycle. A stray return or two can be incidental.
+        if event_match(pose, motion)["matched"] < 3:
+            return False
+    return bool(intervals)
+
+
 def best_effort_count(path, backend, cache):
     from pushup_counter import count_video
 
@@ -28,12 +44,12 @@ def best_effort_count(path, backend, cache):
         return squat
     local = count_video(path, backend="offline", cache_dir=cache)
     if squat is not None:
+        intervals = squat.get("candidate_squat_intervals_s", [])
         if local["status"] == "counted" and local["count"] >= 2:
             if squat["status"] == "estimated":
                 # A single squat-like movement can be setup for a push-up set.
                 return pushup_result(local)
 
-            intervals = squat.get("candidate_squat_intervals_s", [])
             ends = local.get("end_times_s", [])
             if intervals and all(
                 any(start < end <= stop for end in ends) for start, stop in intervals
@@ -41,7 +57,12 @@ def best_effort_count(path, backend, cache):
                 # A rotating push-up can resemble a squat from one angle.
                 # Independent confirmation in the same interval resolves it.
                 return pushup_result(local)
-        return squat
+        if not (
+            squat.get("reason") == "mixed_exercises"
+            and local["status"] == "estimated"
+            and _overlapping_pushup_estimate(local, intervals)
+        ):
+            return squat
     if local["status"] == "counted":
         return pushup_result(local)
 
