@@ -11,6 +11,7 @@ from contextlib import closing
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .analysis import best_effort_count
 from .handlers import handle
 from .ledger import complete, connect, initialize, meta, remember, reserve_bytes
 from .telegram import Telegram, TelegramError
@@ -20,8 +21,6 @@ DATA = Path(os.environ.get("BOT_DATA_DIR", ROOT / ".local")).resolve()
 
 
 def analyze_job(api, job, backend, cache, database):
-    from pushup_counter import count_video
-
     with tempfile.TemporaryDirectory(dir=DATA) as directory:
         path = Path(directory) / "video.mp4"
         api.download(job["file_id"], path)
@@ -30,10 +29,7 @@ def analyze_job(api, job, backend, cache, database):
         with closing(connect(database)) as db:
             if existing_result := reserve_bytes(db, job, digest):
                 return existing_result
-        result = count_video(path, backend=backend, cache_dir=cache)
-        if result.get("technical_errors") and result["status"] != "counted":
-            return {"status": "error", "reason": "engine_dependency_or_provider_error"}
-        return result
+        return best_effort_count(path, backend, cache)
 
 
 def deliver(api, db):
@@ -98,6 +94,10 @@ def serve(api, db, group, zone, backend):
         )
     with db.transaction():
         remember(db, "identity", identity)
+        # Re-evaluate historical uncredited estimates with their original attribution.
+        db.execute(
+            "UPDATE sets SET status='queued', ready=0, attempts=0 WHERE status='estimated' AND estimate>=0"
+        )
     cutoff = int(meta(db, "started_at", 0))
     if not cutoff:
         cutoff = int(time.time())

@@ -2,10 +2,8 @@
 
 ## Purpose
 
-Record confirmed push-ups from Telegram videos under the correct participant and calendar day.
-
+Record credited push-ups from Telegram videos under the correct participant and calendar day.
 ## Requirements
-
 ### Requirement: Attribute group submissions
 
 The bot SHALL accept video notes and regular videos in the configured group. It SHALL use the sender of a direct video or the identifiable original Telegram user of a forward, and the original message date in the configured timezone.
@@ -13,7 +11,7 @@ The bot SHALL accept video notes and regular videos in the configured group. It 
 #### Scenario: Another participant forwards a set
 
 - **WHEN** Alex forwards a video Sam originally sent yesterday
-- **THEN** the bot credits the confirmed count to Sam for yesterday and replies in the submission chat.
+- **THEN** the bot credits the credited count to Sam for yesterday and replies in the submission chat.
 
 #### Scenario: The author is hidden
 
@@ -36,9 +34,14 @@ The ledger SHALL prevent repeat credit from redelivered updates, forwarded copie
 
 ### Requirement: Report the decision in one reply
 
-The bot SHALL apply only confirmed counts to the ledger and SHALL edit its counting reply with the result when that reply was delivered.
+The bot SHALL apply both confirmed counts and numerical estimates to the ledger and SHALL edit its counting reply with the result when that reply was delivered.
 
 #### Scenario: An estimate is returned
 
 - **WHEN** analysis produces an estimate while a counting reply is visible
-- **THEN** the reply displays the estimate and the participant's confirmed total stays the same.
+- **THEN** the reply labels the estimate, and the ledger credits the estimated reps to the original participant exactly once.
+
+#### Scenario: An ambiguous recording needs review
+
+- **WHEN** local analysis lacks a confirmed count and visual review is configured
+- **THEN** the bot requests visual review and can use alternate local sampling if the review is unavailable. Repeated passes do not constitute independent confirmation.

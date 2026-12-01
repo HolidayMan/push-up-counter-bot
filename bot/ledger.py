@@ -123,7 +123,15 @@ def reserve_bytes(db, job, digest):
 def complete(db, job, result, chat):
     status = result.get("status")
     reps = result.get("count")
-    if status == "counted" and (type(reps) is not int or reps < 0):
+    estimate = result.get("estimate")
+    if status == "error" and job["attempts"] >= 2 and job["estimate"] is not None:
+        # A previously measured set still has an estimate if its old file cannot be retrieved.
+        result = json.loads(job["detail"] or "{}")
+        estimate = job["estimate"]
+        status = "estimated"
+    if status == "estimated":
+        reps = estimate
+    if status in {"counted", "estimated"} and (type(reps) is not int or reps < 0):
         status = "error"
     if status not in {
         "counted",
@@ -144,13 +152,20 @@ def complete(db, job, result, chat):
             """UPDATE sets SET status=%s,reps=%s,estimate=%s,detail=%s,attempts=attempts+1
                               WHERE mid=%s AND status='queued'""",
             (
-                status,
-                reps if status == "counted" else None,
-                result.get("estimate"),
+                "counted" if status == "estimated" else status,
+                reps if status in {"counted", "estimated"} else None,
+                estimate if status == "estimated" else None,
                 json.dumps(
                     {
                         k: result[k]
-                        for k in ("exercise_variant", "end_times_s", "quorum", "reason")
+                        for k in (
+                            "exercise_variant",
+                            "end_times_s",
+                            "quorum",
+                            "reason",
+                            "sample_counts",
+                            "method",
+                        )
                         if k in result
                     }
                 ),
@@ -162,10 +177,10 @@ def complete(db, job, result, chat):
                 "counted": f"Засчитано отжиманий: {reps}.",
                 "error": "Не удалось обработать видео.",
                 "duplicate": "Этот ролик уже принят. Повторного начисления нет.",
-                "estimated": f"Предварительная оценка: {result.get('estimate')}. В зачёт не вошла.",
+                "estimated": f"Засчитано по оценке: {reps}.",
                 "unresolved": "Уверенно посчитать повторы не удалось. В зачёт ничего не добавлено.",
             }[status]
-            if job["origin_kind"] == "forward" and status == "counted":
+            if job["origin_kind"] == "forward" and status in {"counted", "estimated"}:
                 name = db.execute(
                     "SELECT name FROM people WHERE uid=%s", (job["uid"],)
                 ).fetchone()["name"]

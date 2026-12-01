@@ -106,13 +106,21 @@ class BotTest(unittest.TestCase):
         self.record("2026-03-29", 30)  # Delayed recognition for yesterday.
         self.assertEqual(progress(self.db, 11, "2026-03-30")["debt"], 20)
 
-    def test_group_leaderboard_and_unresolved(self):
+    def test_group_leaderboard_includes_estimates_once(self):
         self.send(text="/goal 100", group=True)
         self.record("2026-03-28", 10)
         self.record("2026-03-28", 25, uid=12)
         mid = self.send(video=True, group=True)
         job = self.db.execute("SELECT * FROM sets WHERE mid=%s", (mid,)).fetchone()
-        complete(self.db, job, dict(status="estimated", estimate=35), -42)
+        estimated = {"status": "estimated", "estimate": 35}
+        complete(self.db, job, estimated, -42)
+        complete(self.db, job, estimated, -42)
+        day = "2026-03-28"
+        self.assertEqual(progress(self.db, 11, day)["remaining"], 55)
+        row = self.db.execute(
+            "SELECT status,reps,estimate FROM sets WHERE mid=%s", (mid,)
+        ).fetchone()
+        self.assertEqual(row, {"status": "counted", "reps": 35, "estimate": 35})
         self.send(text="/top", group=True)
 
         class MockAPI:
@@ -125,10 +133,13 @@ class BotTest(unittest.TestCase):
         api = MockAPI()
         while self.db.execute("SELECT count(*) FROM outbox").fetchone()["count"]:
             deliver(api, self.db)
+        self.assertTrue(
+            any(reply["text"] == "Засчитано по оценке: 35." for reply in api.sent)
+        )
         ranking = api.sent[-1]["text"]
-        self.assertIn("1. Person 12 — всего 25 · цель не задана", ranking)
+        self.assertIn("2. Person 12 — всего 25 · цель не задана", ranking)
         self.assertIn(
-            "2. Person 11 — всего 10 · осталось сегодня 90 · долг за прошлые дни 0",
+            "1. Person 11 — всего 45 · осталось сегодня 55 · долг за прошлые дни 0",
             ranking,
         )
         self.assertIn("inline_keyboard", api.sent[-1]["reply_markup"])
