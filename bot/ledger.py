@@ -161,8 +161,7 @@ def _balance(goals, reps, day, schedules, rest_days, training, attendance):
 def _rest_history(db, uid, today):
     monday = today - timedelta(days=today.weekday())
     sunday = monday + timedelta(days=6)
-    tomorrow = today + timedelta(days=1)
-    # Include the latest schedule before this week and any change during it.
+    # Include every effective schedule in the week, including later changes during downtime.
     rows = db.execute(
         """(SELECT day,weekdays FROM rest_schedules WHERE uid=%s AND day<%s
             ORDER BY day DESC LIMIT 1)
@@ -175,7 +174,7 @@ def _rest_history(db, uid, today):
             monday.isoformat(),
             uid,
             monday.isoformat(),
-            tomorrow.isoformat(),
+            max(sunday, today + timedelta(days=1)).isoformat(),
             uid,
             monday.isoformat(),
             sunday.isoformat(),
@@ -296,6 +295,76 @@ def set_rest_today(db, uid, day):
             (uid, day),
         )
         return _rest_state(today, schedules, single_days, attended=False)
+
+
+def grant_automatic_rest(db, day):
+    """Use spare weekly rest on closed missed days, starting at feature activation.
+
+    Materialized rest uses the ordinary ledger everywhere and survives restarts.
+    The watermark deliberately leaves pre-activation obligations unchanged.
+    """
+    today = date.fromisoformat(day)
+    with db.transaction():
+        db.execute("SELECT pg_advisory_xact_lock(84039262)")
+        started = meta(db, "automatic_rest_next_day")
+        if not started:
+            remember(db, "automatic_rest_next_day", day)
+            return 0
+        current = date.fromisoformat(started)
+        if current >= today:
+            return 0
+        uids = [
+            row["uid"]
+            for row in db.execute(
+                "SELECT uid FROM people ORDER BY uid FOR NO KEY UPDATE"
+            )
+        ]
+        pending = {
+            (row["uid"], row["day"])
+            for row in db.execute(
+                "SELECT DISTINCT uid,day FROM sets WHERE status='queued' AND day BETWEEN %s AND %s",
+                (started, (today - timedelta(days=1)).isoformat()),
+            )
+        }
+        next_day = min((key for _, key in pending), default=day)
+        granted = 0
+        while current < today:
+            key = current.isoformat()
+            balances = {
+                exercise: group_progress(db, uids, key, exercise)
+                for exercise in GOAL_TABLES
+            }
+            for uid in uids:
+                if any(
+                    person == uid
+                    and queued_day <= key
+                    and date.fromisoformat(queued_day)
+                    >= current - timedelta(days=current.weekday())
+                    for person, queued_day in pending
+                ):
+                    continue
+                states = [balances[exercise][uid] for exercise in GOAL_TABLES]
+                if any(
+                    state["is_rest_day"]
+                    or state["is_training_day"]
+                    or state["training_attended"]
+                    for state in states
+                ) or not any(state["remaining"] > 0 for state in states):
+                    continue
+                schedules, single_days = _rest_history(db, uid, current)
+                if (
+                    len(_weekly_rest(current, schedules, single_days))
+                    >= WEEKLY_REST_LIMIT
+                ):
+                    continue
+                db.execute(
+                    "INSERT INTO rest_days(uid,day) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                    (uid, key),
+                )
+                granted += 1
+            current += timedelta(days=1)
+        remember(db, "automatic_rest_next_day", next_day)
+        return granted
 
 
 def _has_training_attendance(db, uid, day):
