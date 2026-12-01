@@ -147,41 +147,40 @@ class BotTest(unittest.TestCase):
         )
 
     def test_status_edited_after_restart_and_edit_retry(self):
-        with tempfile.TemporaryDirectory() as directory:
-            mid = self.send(video=True, group=True)
-            job = self.db.execute("SELECT * FROM sets").fetchone()
-            api = Mock()
-            api.call.return_value = {"message_id": 321}
-            deliver(api, self.db)
-            self.assertEqual(api.call.call_args.args, ("sendMessage",))
+        mid = self.send(video=True, group=True)
+        job = self.db.execute("SELECT * FROM sets").fetchone()
+        api = Mock()
+        api.call.return_value = {"message_id": 321}
+        deliver(api, self.db)
+        self.assertEqual(api.call.call_args.args, ("sendMessage",))
+        self.assertEqual(
+            api.call.call_args.kwargs["reply_parameters"]["message_id"], mid
+        )
+        self.db.close()
+        self.db = connect(self.dsn)
+        self.addCleanup(self.db.close)
+        complete(self.db, job, {"status": "counted", "count": 18}, -42)
+        api.call.side_effect = TelegramError(0)
+        deliver(api, self.db)
+        with self.db.transaction():
+            self.db.execute("UPDATE outbox SET ready=0")
+        api.call.side_effect = TelegramError(
+            400, description="Bad Request: message is not modified"
+        )
+        deliver(api, self.db)
+        self.assertEqual(
+            self.db.execute("SELECT count(*) FROM outbox").fetchone()["count"], 0
+        )
+        for call in api.call.call_args_list[1:]:
+            self.assertEqual(call.args, ("editMessageText",))
             self.assertEqual(
-                api.call.call_args.kwargs["reply_parameters"]["message_id"], mid
+                call.kwargs,
+                {
+                    "chat_id": -42,
+                    "message_id": 321,
+                    "text": "Засчитано отжиманий: 18.",
+                },
             )
-            self.db.close()
-            self.db = connect(self.dsn)
-            self.addCleanup(self.db.close)
-            complete(self.db, job, {"status": "counted", "count": 18}, -42)
-            api.call.side_effect = TelegramError(0)
-            deliver(api, self.db)
-            with self.db.transaction():
-                self.db.execute("UPDATE outbox SET ready=0")
-            api.call.side_effect = TelegramError(
-                400, description="Bad Request: message is not modified"
-            )
-            deliver(api, self.db)
-            self.assertEqual(
-                self.db.execute("SELECT count(*) FROM outbox").fetchone()["count"], 0
-            )
-            for call in api.call.call_args_list[1:]:
-                self.assertEqual(call.args, ("editMessageText",))
-                self.assertEqual(
-                    call.kwargs,
-                    {
-                        "chat_id": -42,
-                        "message_id": 321,
-                        "text": "Засчитано отжиманий: 18.",
-                    },
-                )
 
     def test_fast_result_replaces_pending_status(self):
         self.send(video=True, group=True)
