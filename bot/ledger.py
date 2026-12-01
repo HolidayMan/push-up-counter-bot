@@ -17,6 +17,14 @@ class RestQuotaError(ValueError):
     """The proposed rest days would exceed the weekly allowance."""
 
 
+class RestTrainingConflictError(ValueError):
+    """Recurring weekdays overlap, or today already has a conflicting action."""
+
+
+class TrainingAttendanceError(ValueError):
+    """Training can only be confirmed on a scheduled training day."""
+
+
 def connect(dsn=""):
     return psycopg.connect(dsn, autocommit=True, row_factory=dict_row)
 
@@ -44,9 +52,8 @@ def progress(db, uid, day, exercise="pushup"):
 
 def group_progress(db, uids, day, exercise="pushup"):
     table = sql.Identifier(GOAL_TABLES[exercise])
-    history = {
-        uid: {"goal": {}, "reps": {}, "schedule": {}, "rest": {}} for uid in uids
-    }
+    kinds = ("goal", "reps", "rest_schedule", "rest", "training_schedule", "attended")
+    history = {uid: {kind: {} for kind in kinds} for uid in uids}
     for row in db.execute(
         sql.SQL(
             """SELECT uid,day,'goal' AS kind,target AS amount,NULL::smallint[] AS weekdays
@@ -55,19 +62,33 @@ def group_progress(db, uids, day, exercise="pushup"):
                SELECT uid,day,'reps',SUM(reps),NULL FROM credited_sets
                WHERE uid=ANY(%s) AND day<=%s AND exercise=%s GROUP BY uid,day
                UNION ALL
-               SELECT uid,day,'schedule',NULL,weekdays FROM rest_schedules
+               SELECT uid,day,'rest_schedule',NULL,weekdays FROM rest_schedules
                WHERE uid=ANY(%s) AND day<=%s
                UNION ALL
-               SELECT uid,day,'rest',NULL,NULL FROM rest_days WHERE uid=ANY(%s) AND day<=%s"""
+               SELECT uid,day,'rest',NULL,NULL FROM rest_days WHERE uid=ANY(%s) AND day<=%s
+               UNION ALL
+               (SELECT DISTINCT ON (uid) uid,day,'training_schedule',NULL,weekdays
+                FROM training_schedules WHERE uid=ANY(%s) AND day<=%s ORDER BY uid,day DESC)
+               UNION ALL
+               SELECT uid,day,'attended',NULL,NULL FROM training_attendance
+               WHERE uid=ANY(%s) AND day<=%s"""
         ).format(table),
-        (uids, day, uids, day, exercise, uids, day, uids, day),
+        (uids, day, uids, day, exercise, uids, day, uids, day, uids, day, uids, day),
     ):
         kind = row["kind"]
         history[row["uid"]][kind][row["day"]] = (
-            row["weekdays"] if kind == "schedule" else row["amount"]
+            row["weekdays"] if kind.endswith("_schedule") else row["amount"]
         )
     return {
-        uid: _balance(data["goal"], data["reps"], day, data["schedule"], data["rest"])
+        uid: _balance(
+            data["goal"],
+            data["reps"],
+            day,
+            data["rest_schedule"],
+            data["rest"],
+            data["training_schedule"],
+            data["attended"],
+        )
         for uid, data in history.items()
     }
 
@@ -85,8 +106,8 @@ def ranking(db, day, page, *, daily=False, exercise="pushup"):
     ).fetchall()
 
 
-def _training_days_after(last, end, weekdays):
-    """Count training days strictly between two event dates."""
+def _days_without_recurring_rest(last, end, weekdays):
+    """Count days with a target strictly between two event dates."""
     days = max(0, (end - last).days - 1)
     if not weekdays:
         return days
@@ -97,36 +118,42 @@ def _training_days_after(last, end, weekdays):
     )
 
 
-def _balance(goals, reps, day, schedules, rest_days):
+def _balance(goals, reps, day, schedules, rest_days, training, attendance):
     today = reps.get(day, 0)
     configured = balance = 0
     weekdays = ()
-    # With no goal, only today's rest status is relevant to the balance.
+    # Without a goal, start at today to report status and credited reps.
     start = min(goals, default=day)
     initial_schedule = max((key for key in schedules if key <= start), default=None)
     if initial_schedule:
         weekdays = schedules[initial_schedule]
     last = date.fromisoformat(start)
-    events = {day, *goals, *reps, *schedules, *rest_days}
+    events = {day, *goals, *reps, *schedules, *rest_days, *attendance}
     for key in sorted(key for key in events if key >= start):
         current = date.fromisoformat(key)
-        balance += _training_days_after(last, current, weekdays) * configured
+        balance += _days_without_recurring_rest(last, current, weekdays) * configured
         weekdays = schedules.get(key, weekdays)
         configured = goals.get(key, configured)
         is_rest_day = key in rest_days or current.weekday() in weekdays
         target = 0 if is_rest_day else configured
         if key == day:
             break
-        balance = max(0, balance + target - reps.get(key, 0))
+        shortfall = target - reps.get(key, 0)
+        if key in attendance and not is_rest_day:
+            shortfall = min(0, shortfall)
+        balance = max(0, balance + shortfall)
         last = current
+    training_attended = day in attendance and not is_rest_day
     return dict(
         today=today,
         target=target,
         configured_target=configured,
         goal_configured=bool(goals),
         is_rest_day=is_rest_day,
+        is_training_day=current.weekday() in next(iter(training.values()), ()),
+        training_attended=training_attended,
         total=sum(reps.values()),
-        remaining=max(0, target - today),
+        remaining=0 if training_attended else max(0, target - today),
         debt=max(0, balance - max(0, today - target)),
     )
 
@@ -175,7 +202,7 @@ def _weekly_rest(day, schedules, single_days):
     return result
 
 
-def _rest_state(today, schedules, single_days):
+def _rest_state(today, schedules, single_days, attended):
     effective = max(schedules, default=None)
     week = _weekly_rest(today, schedules, single_days)
     return {
@@ -185,19 +212,53 @@ def _rest_state(today, schedules, single_days):
         "rest_today": today in single_days,
         "week_used": len(week),
         "week_limit": WEEKLY_REST_LIMIT,
-        "can_rest_today": today not in week and len(week) < WEEKLY_REST_LIMIT,
+        "can_rest_today": (
+            not attended and today not in week and len(week) < WEEKLY_REST_LIMIT
+        ),
     }
 
 
 def rest_state(db, uid, day):
     today = date.fromisoformat(day)
-    return _rest_state(today, *_rest_history(db, uid, today))
+    return _rest_state(
+        today, *_rest_history(db, uid, today), _has_training_attendance(db, uid, day)
+    )
+
+
+def _normalize_weekdays(weekdays):
+    values = list(weekdays)
+    if any(type(value) is not int or value not in range(7) for value in values):
+        raise ValueError("Weekdays must be integers from 0 to 6")
+    return sorted(set(values))
+
+
+def _weekday_schedule(db, table, uid, day):
+    return db.execute(
+        sql.SQL(
+            "SELECT day,weekdays FROM {} WHERE uid=%s AND day<=%s ORDER BY day DESC LIMIT 1"
+        ).format(sql.Identifier(table)),
+        (uid, day),
+    ).fetchone() or {"day": None, "weekdays": []}
+
+
+def _save_weekday_schedule(db, table, uid, day, weekdays):
+    db.execute(
+        sql.SQL(
+            """INSERT INTO {} (uid,day,weekdays) VALUES (%s,%s,%s)
+               ON CONFLICT(uid,day) DO UPDATE SET weekdays=excluded.weekdays"""
+        ).format(sql.Identifier(table)),
+        (uid, day, weekdays),
+    )
+
+
+def _require_distinct_weekdays(db, other_table, uid, effective, weekdays):
+    other = _weekday_schedule(db, other_table, uid, effective)
+    if set(weekdays).intersection(other["weekdays"]):
+        raise RestTrainingConflictError("Recurring rest and training weekdays overlap")
 
 
 def set_rest_weekdays(db, uid, day, weekdays):
-    if any(type(value) is not int or value not in range(7) for value in weekdays):
-        raise ValueError("Rest weekdays must be integers from 0 to 6")
-    weekdays = sorted(set(weekdays))
+    weekdays = _normalize_weekdays(weekdays)
     if len(weekdays) > WEEKLY_REST_LIMIT:
         raise RestQuotaError("Too many rest days this week")
     today = date.fromisoformat(day)
@@ -206,21 +267,26 @@ def set_rest_weekdays(db, uid, day, weekdays):
         db.execute("SELECT uid FROM people WHERE uid=%s FOR NO KEY UPDATE", (uid,))
         schedules, single_days = _rest_history(db, uid, today)
         if weekdays != schedules.get(max(schedules, default=None), []):
+            _require_distinct_weekdays(
+                db, "training_schedules", uid, effective.isoformat(), weekdays
+            )
             schedules[effective] = weekdays
             if len(_weekly_rest(effective, schedules, single_days)) > WEEKLY_REST_LIMIT:
                 raise RestQuotaError("Too many rest days this week")
-            db.execute(
-                """INSERT INTO rest_schedules (uid,day,weekdays) VALUES (%s,%s,%s)
-                   ON CONFLICT(uid,day) DO UPDATE SET weekdays=excluded.weekdays""",
-                (uid, effective.isoformat(), weekdays),
+            _save_weekday_schedule(
+                db, "rest_schedules", uid, effective.isoformat(), weekdays
             )
-        return _rest_state(today, schedules, single_days)
+        return _rest_state(
+            today, schedules, single_days, _has_training_attendance(db, uid, day)
+        )
 
 
 def set_rest_today(db, uid, day):
     today = date.fromisoformat(day)
     with db.transaction():
         db.execute("SELECT uid FROM people WHERE uid=%s FOR NO KEY UPDATE", (uid,))
+        if _has_training_attendance(db, uid, day):
+            raise RestTrainingConflictError("Training attendance is already confirmed")
         schedules, single_days = _rest_history(db, uid, today)
         single_days.add(today)
         if len(_weekly_rest(today, schedules, single_days)) > WEEKLY_REST_LIMIT:
@@ -229,7 +295,72 @@ def set_rest_today(db, uid, day):
             "INSERT INTO rest_days (uid,day) VALUES (%s,%s) ON CONFLICT DO NOTHING",
             (uid, day),
         )
-        return _rest_state(today, schedules, single_days)
+        return _rest_state(today, schedules, single_days, attended=False)
+
+
+def _has_training_attendance(db, uid, day):
+    return (
+        db.execute(
+            "SELECT 1 FROM training_attendance WHERE uid=%s AND day=%s", (uid, day)
+        ).fetchone()
+        is not None
+    )
+
+
+def training_state(db, uid, day):
+    today = date.fromisoformat(day)
+    tomorrow = (today + timedelta(days=1)).isoformat()
+    latest = _weekday_schedule(db, "training_schedules", uid, tomorrow)
+    current = (
+        _weekday_schedule(db, "training_schedules", uid, day)
+        if latest["day"] == tomorrow
+        else latest
+    )
+    is_training_day = today.weekday() in current["weekdays"]
+    is_rest_day = today in _weekly_rest(today, *_rest_history(db, uid, today))
+    attended = _has_training_attendance(db, uid, day) and not is_rest_day
+    return {
+        "weekdays": latest["weekdays"],
+        "effective_day": latest["day"],
+        "is_training_day": is_training_day,
+        "training_attended": attended,
+        "can_confirm_training": is_training_day and not is_rest_day and not attended,
+    }
+
+
+def set_training_weekdays(db, uid, day, weekdays):
+    weekdays = _normalize_weekdays(weekdays)
+    effective = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    with db.transaction():
+        db.execute("SELECT uid FROM people WHERE uid=%s FOR NO KEY UPDATE", (uid,))
+        latest = _weekday_schedule(db, "training_schedules", uid, effective)
+        if weekdays != latest["weekdays"]:
+            _require_distinct_weekdays(db, "rest_schedules", uid, effective, weekdays)
+            _save_weekday_schedule(db, "training_schedules", uid, effective, weekdays)
+        return training_state(db, uid, day)
+
+
+def set_training_attendance(db, uid, day, attended):
+    if type(attended) is not bool:
+        raise ValueError("Attendance must be a boolean")
+    today = date.fromisoformat(day)
+    with db.transaction():
+        db.execute("SELECT uid FROM people WHERE uid=%s FOR NO KEY UPDATE", (uid,))
+        if attended:
+            if today in _weekly_rest(today, *_rest_history(db, uid, today)):
+                raise RestTrainingConflictError("Today is a rest day")
+            current = _weekday_schedule(db, "training_schedules", uid, day)
+            if today.weekday() not in current["weekdays"]:
+                raise TrainingAttendanceError("Today is not a scheduled training day")
+            db.execute(
+                "INSERT INTO training_attendance (uid,day) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+                (uid, day),
+            )
+        else:
+            db.execute(
+                "DELETE FROM training_attendance WHERE uid=%s AND day=%s", (uid, day)
+            )
+        return training_state(db, uid, day)
 
 
 def set_goal(db, uid, day, target, exercise="pushup"):

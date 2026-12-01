@@ -37,6 +37,11 @@ def stats_text(db, uid, day, exercise=None):
     today = f"Сегодня: {s['today']}"
     if s["is_rest_day"]:
         parts = [f"{today}.", "День отдыха."]
+    elif s["training_attended"]:
+        status = (
+            "Цель выполнена тренировкой." if s["target"] else "Тренировка подтверждена."
+        )
+        parts = [f"{today}.", status]
     elif s["target"]:
         parts = [
             f"{today} из {s['target']}.",
@@ -51,6 +56,8 @@ def stats_text(db, uid, day, exercise=None):
             else "Дневная цель пока не задана."
         )
         parts = [f"{today}.", status]
+    if s["is_training_day"] and not s["is_rest_day"] and not s["training_attended"]:
+        parts.append("Тренировка по расписанию. Отметить посещение можно в REPS.")
     if s["target"] or s["debt"]:
         parts.append(f"Долг за прошлые дни: {s['debt']}.")
     parts.append(f"Всего: {s['total']}.")
@@ -73,16 +80,18 @@ def leaderboard(db, day, page, view="top", exercise="pushup"):
         s = balances[row["uid"]]
         if daily:
             info = f"сегодня {s['today']}"
-            if s["target"]:
+            if s["target"] and not s["training_attended"]:
                 info += f" из {s['target']} · осталось {s['remaining']}"
         else:
             info = f"всего {s['total']}"
-            if s["target"]:
+            if s["target"] and not s["training_attended"]:
                 info += f" · осталось сегодня {s['remaining']}"
             if s["target"] or s["debt"]:
                 info += f" · долг за прошлые дни {s['debt']}"
         if s["is_rest_day"]:
             info += " · день отдыха"
+        elif s["training_attended"]:
+            info += " · тренировка засчитана"
         elif not s["target"]:
             info += " · цель отключена" if s["goal_configured"] else " · цель не задана"
         lines.append(f"{rank}. {row['name']} — {info}")

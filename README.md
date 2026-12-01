@@ -25,13 +25,17 @@ Use `/goal squat 100` to change only the squat target. Use `/daily squat` or `/t
 
 Open **REPS** in the bot’s private chat menu or use **Открыть REPS** on a group menu reply to launch the app directly in the group context. The dashboard, group rankings, set history and personal goals use the same PostgreSQL ledger as the commands. Membership in the configured group is required. Video playback starts on request and streams the selected Telegram file through the bot. Workout media is never archived on the host. The video analysis worker uses temporary storage during recognition.
 
-Set `MINIAPP_URL` to the public HTTPS origin and reverse proxy it to the bot's loopback port (`MINIAPP_HOST_PORT`, default 18765). Enable the bot’s Main Mini App in BotFather and set it to the same HTTPS URL so group launch links work. The bot checks Main Mini App availability about once a minute and uses the private chat link until Telegram reports it enabled. Run `/menu` again to get the new link. Previously posted buttons keep their original URLs. The bot registers the private chat menu when it starts. For local Telegram testing, set a personal HTTPS tunnel as the Mini App URL in `.env.dev`; the generated local environment publishes port 18766. Leave the URL empty to run the polling bot alone. Production uses [reps.let45fc.com](https://reps.let45fc.com).
+Set `MINIAPP_URL` to the public HTTPS origin and reverse proxy it to the bot's loopback port (`MINIAPP_HOST_PORT`, default 18765). Enable the bot’s Main Mini App in BotFather and set it to the same HTTPS URL so group launch links work. The bot checks Main Mini App availability about once a minute and uses the private chat link until Telegram reports it enabled. Run `/menu` again to get the new link. Previously posted buttons keep their original URLs. The bot registers the private chat menu when it starts. For local Telegram testing, set a personal HTTPS tunnel as the Mini App URL in `.env.dev`; the generated local environment publishes port 18766. Leave the URL empty to run the polling bot alone. Production serves the [REPS interface from GitHub Pages](https://holidayman.github.io/push-up-counter-bot/) and the authenticated API from `https://reps.let45fc.com`. Set both `MINIAPP_URL` and `MINIAPP_PUBLIC_FRONTEND` to the Pages project URL in production; leave the latter empty for same-origin local testing. See [frontend releases](docs/pages-releases.md).
 
 ### Rest days and goal history
 
 Open the Goals tab to choose up to two recurring weekdays or take a one-time rest day today. The allowance is personal and covers two distinct dates per Monday–Sunday week in the group timezone, including reserved weekdays. The recurring schedule changes tomorrow. The one-time option applies today. Each rest day waives targets for both exercises. Reps earned on rest days still count and can repay earlier debt for the same exercise.
 
 The first personal target starts on the day it is set. Changing an existing target takes effect the following day. If Monday's target was 100 and a participant completed 80, Monday closes with 20 overdue even if Tuesday's target becomes 50 or 150.
+
+### Scheduled training
+
+Use the Goals tab to choose training weekdays separately from days off. On a scheduled day, confirm attendance from the daily dashboard. Attendance satisfies that day's active exercise goals. If a session is missed, actual recorded sets still count toward the ordinary target and any remaining shortfall becomes debt. A confirmation can be withdrawn the same day. Training does not use a rest day or add repetitions to the leaderboard. Only actual repetitions above the daily target repay earlier debt.
 
 ## Counting and storage
 

@@ -19,6 +19,13 @@ const paths = {
   open: '<path d="M6 18 18 6M8 6h10v10"/>',
 };
 const telegram = window.Telegram?.WebApp;
+const productionApiOrigin = "https://reps.let45fc.com";
+const pageLocation = window.location;
+const pagesFrontend = pageLocation.origin === "https://holidayman.github.io" &&
+  /^\/push-up-counter-bot(?:\/index\.html|\/)?$/.test(pageLocation.pathname);
+const productionFrontend = pagesFrontend || pageLocation.origin === productionApiOrigin;
+const localFrontend = ["localhost", "127.0.0.1", "[::1]"].includes(pageLocation.hostname);
+const apiOrigin = productionFrontend ? productionApiOrigin : localFrontend ? pageLocation.origin : null;
 const view = document.querySelector("#view");
 const avatar = document.querySelector("#avatar");
 const nav = document.querySelector("nav");
@@ -66,23 +73,33 @@ function icon(name) {
 }
 
 async function api(path, options = {}) {
+  if (!apiOrigin || !path.startsWith("/api/")) throw new Error("Откройте REPS через бота в Telegram.");
+  const url = new URL(path, apiOrigin);
+  if (url.origin !== apiOrigin || !url.pathname.startsWith("/api/")) {
+    throw new Error("Не удалось открыть раздел REPS.");
+  }
   let response;
   try {
-    response = await fetch(path, {
+    response = await fetch(url, {
       ...options,
       headers: { ...options.headers, Authorization: "tma " + telegram.initData },
       cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
     });
   } catch (error) {
     if (error.name === "AbortError") throw error;
     throw new Error("Не удалось подключиться. Попробуйте ещё раз.");
   }
   if (!response.ok) {
-    if (path === "/api/rest" && response.status === 409) {
+    if (response.status === 409 && ["/api/rest", "/api/training"].includes(path)) {
       const error = await response.json().catch(() => ({}));
-      if (error.error === "rest_quota_reached") {
-        throw new Error("На эту неделю уже запланированы или использованы два дня отдыха.");
-      }
+      const messages = {
+        rest_quota_reached: "На эту неделю уже запланированы или использованы два дня отдыха.",
+        rest_training_conflict: "День уже отмечен в другом расписании. Снимите отметку там, сохраните и повторите здесь.",
+        training_attendance_unavailable: "Сегодня нельзя подтвердить тренировку. Обновите статистику и проверьте расписание.",
+      };
+      if (Object.hasOwn(messages, error.error)) throw new Error(messages[error.error]);
     }
     if (response.status === 401 || response.status === 403) {
       throw new Error("Откройте REPS из группы или меню бота в Telegram.");
@@ -153,8 +170,40 @@ function restSummary(data) {
   const title = days.length === 1 ? "День отдыха" : "Дни отдыха";
   return `<small>${title} · ${days.map((day) => formatDate(day)).join(", ")}</small>`;
 }
+function trainingSummary(data) {
+  const attended = data.period_training_attendance ?? [];
+  const scheduled = (data.period_training_days ?? []).filter((day) => !data.period_rest_days?.includes(day));
+  const missed = scheduled.filter((day) => day < data.day && !attended.includes(day));
+  if (state.periods[state.tab] === "day") {
+    if (attended.length) return "<small>Тренировка подтверждена</small>";
+    if (missed.length) return "<small>Тренировка не подтверждена</small>";
+    if (scheduled.length) return "<small>Тренировка по расписанию</small>";
+    return "";
+  }
+  const summaries = [
+    ["Тренировки подтверждены", attended],
+    ["Тренировки не подтверждены", missed],
+    ["Тренировка по расписанию", scheduled.filter((day) => day === data.day && !attended.includes(day))],
+  ];
+  return summaries.filter(([, days]) => days.length)
+    .map(([label, days]) => `<small>${label} · ${days.map((day) => formatDate(day)).join(", ")}</small>`).join("");
+}
+function attendanceForm(data) {
+  const training = data.training;
+  if (data.end !== data.day || !training || (!training.can_confirm_training && !training.training_attended)) return "";
+  const attended = training.training_attended;
+  return `<form data-settings="training-attendance" class="panel attendance" aria-labelledby="attendance-title">
+    <h2 id="attendance-title">Тренировка сегодня</h2>
+    <p class="muted">${attended ? "Тренировка засчитана в дневную цель. Отметку можно снять до конца дня." :
+      "Если вы уже сходили на тренировку, отметьте её, чтобы закрыть дневные цели."}</p>
+    <button class="${attended ? "back" : "action"}" ${state.busy ? "disabled" : ""}>${attended ?
+      "Снять отметку" : "Тренировка состоялась"}</button>
+    ${formStatus("training-attendance")}
+  </form>`;
+}
 function dashboard(data) {
   const restDay = state.periods.stats === "day" && data.period_rest_days?.length > 0;
+  const attendedDay = state.periods.stats === "day" && data.period_training_attendance?.length > 0;
   const active = Object.entries(exercises).filter(([key]) => {
     const exercise = data.exercises[key];
     return exercise.period_done > 0 || exercise.period_target > 0 || data.history.some((set) => set.exercise === key);
@@ -165,10 +214,12 @@ function dashboard(data) {
   const fulfilled = amounts.reduce((sum, exercise) => sum + exercise.period_fulfilled, 0);
   const cards = active.map(([key, name]) => {
     const exercise = data.exercises[key];
+    const remaining = Math.max(0, exercise.period_target - exercise.period_fulfilled);
+    const caption = attendedDay ? "<small>Цель закрыта тренировкой</small>" :
+      `<span class="line">Осталось <b>${remaining}</b></span>`;
     return `<button data-history="${key}" class="card"><span class="row"><strong>${name}</strong>${icon("open")}</span>
-      <span class="num">${exercise.period_done}</span> ${exercise.period_target ? "/ " + exercise.period_target : "повт."}
-      ${exercise.period_target ? meter(exercise.period_fulfilled, exercise.period_target) +
-        `<span class="line">Осталось <b>${Math.max(0, exercise.period_target - exercise.period_fulfilled)}</b></span>` :
+      <span class="num">${exercise.period_done}</span> ${exercise.period_target && !attendedDay ? "/ " + exercise.period_target : "повт."}
+      ${exercise.period_target ? meter(exercise.period_fulfilled, exercise.period_target) + caption :
         restDay ? "" : "<small>Без цели</small>"}</button>`;
   }).join("");
   const chart = data.chart ?? [];
@@ -185,7 +236,8 @@ function dashboard(data) {
   return `<h1>Моя статистика</h1>${periodControls(data)}
     <section class="hero"><strong>Повторения за ${state.periods.stats === "week" ? "неделю" : "день"}</strong>
       <div class="big">${done}</div>${target ? meter(fulfilled, target) +
-        `<small>Выполнено ${Math.round(100 * fulfilled / target)}% цели</small>` : ""}${restSummary(data)}</section>
+        `<small>Выполнено ${Math.round(100 * fulfilled / target)}% цели</small>` : ""}${restSummary(data)}${trainingSummary(data)}</section>
+    ${attendanceForm(data)}
     ${debtCard(data)}
     ${cards ? `<h2>Упражнения</h2><div class="grid">${cards}</div>` :
       `<p class="muted">${restDay ? "За этот день подходов нет." : "За этот период целей и подсчитанных подходов нет."}</p>`}
@@ -263,7 +315,7 @@ function profile(data) {
   ).join("");
   return `<h1>${escapeHtml(subject.name)}</h1>
     <p>${formatDate(data.start ?? data.end)}${data.start && data.start !== data.end ? " — " + formatDate(data.end) : ""}</p>
-    ${restSummary(data)}
+    <div class="period-notes">${restSummary(data)}${trainingSummary(data)}</div>
     <section class="panel">${rows}</section>`;
 }
 function moreHistory(data) {
@@ -292,36 +344,58 @@ async function loadMore(button) {
 function formStatus(name) {
   return `<p class="form-status" role="status">${state.statusForm === name ? escapeHtml(state.status) : ""}</p>`;
 }
+function scheduleControls(name, schedule, other, limit = weekdays.length) {
+  const effective = schedule.effective_day
+    ? `Расписание действует с ${formatDate(schedule.effective_day)}.`
+    : "Расписание пока не задано.";
+  const blocked = new Set(other?.weekdays ?? []);
+  const label = name === "rest" ? "Сохранить дни отдыха" : "Сохранить дни тренировок";
+  const moveNotice = blocked.size
+    ? `Дни в другом расписании: ${[...blocked].map((day) => weekdays[day][0]).join(", ")}. Чтобы перенести день, сначала снимите отметку в том расписании и сохраните его.`
+    : "";
+  return `<form data-settings="${name}-schedule">
+    <fieldset class="weekday-fields" aria-describedby="${name}-schedule">
+      <legend>Каждую неделю</legend>
+      <div class="weekdays">${weekdays.map(([short, full], index) => {
+        const checked = schedule.weekdays.includes(index);
+        const conflict = blocked.has(index);
+        const disabled = state.busy || (!checked && (conflict || schedule.weekdays.length >= limit));
+        return `<label class="weekday"><input type="checkbox" name="weekday" value="${index}" aria-label="${full}"
+          ${conflict ? "data-conflict" : ""} ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}><span aria-hidden="true">${short}</span></label>`;
+      }).join("")}</div>
+    </fieldset>
+    <p class="muted" id="${name}-schedule">${effective} Изменения вступают в силу завтра.</p>
+    ${moveNotice ? `<p class="muted">${moveNotice}</p>` : ""}
+    <button class="action" ${state.busy ? "disabled" : ""}>${label}</button>
+    ${formStatus(name + "-schedule")}
+  </form>`;
+}
+function trainingSettings(data) {
+  if (!data.training) return "";
+  return `<section class="panel schedule-settings">
+    <h2>Дни тренировок</h2>
+    <p class="muted">Отмечайте посещение в статистике в день тренировки. Подтверждённая тренировка закрывает дневные цели. Если пропустили тренировку, действуют обычные цели.</p>
+    ${scheduleControls("training", data.training, data.rest)}
+  </section>`;
+}
 function restSettings(data) {
   const rest = data.rest;
   if (!rest) return "";
   const remaining = Math.max(0, rest.week_limit - rest.week_used);
-  const effective = rest.effective_day
-    ? `Расписание действует с ${formatDate(rest.effective_day)}.`
-    : "Расписание пока не задано.";
-  return `<section class="panel rest-settings">
+  const today = rest.is_rest_day ? "Сегодня уже день отдыха." :
+    data.training?.training_attended ? "Сегодня уже подтверждена тренировка." :
+    data.training?.is_training_day && rest.can_rest_today ? "Если пропустили тренировку, можно выбрать отдых на сегодня." :
+    rest.can_rest_today ? "Можно выбрать сегодня, если остался свободный день с учётом расписания." :
+    "Все дни отдыха на эту неделю использованы или запланированы.";
+  return `<section class="panel schedule-settings">
     <h2>Дни отдыха</h2>
     <p class="muted">До двух дней в неделю, с понедельника по воскресенье. В день отдыха нет обязательных повторений. Сделанные повторы погашают прежний долг по тому же упражнению.</p>
-    <form data-settings="weekdays">
-      <fieldset class="weekday-fields" aria-describedby="rest-schedule">
-        <legend>Каждую неделю</legend>
-        <div class="weekdays">${weekdays.map(([short, full], index) => {
-          const checked = rest.weekdays.includes(index);
-          const disabled = state.busy || (!checked && rest.weekdays.length >= rest.week_limit);
-          return `<label class="weekday"><input type="checkbox" name="weekday" value="${index}" aria-label="${full}"
-            ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}><span aria-hidden="true">${short}</span></label>`;
-        }).join("")}</div>
-      </fieldset>
-      <p class="muted" id="rest-schedule">${effective} Изменения вступают в силу завтра. Цели и дни отдыха за прошлые даты сохраняются.</p>
-      <button class="action" ${state.busy ? "disabled" : ""}>Сохранить расписание</button>
-      ${formStatus("weekdays")}
-    </form>
-    <form data-settings="today">
+    ${scheduleControls("rest", rest, data.training, rest.week_limit)}
+    <form data-settings="rest-today">
       <div class="row"><strong>Отдых сегодня</strong><small>Свободно на этой неделе: ${remaining} из ${rest.week_limit}</small></div>
-      <p class="muted">${rest.is_rest_day ? "Сегодня уже день отдыха." :
-        "Можно выбрать сегодня, если остался свободный день с учётом расписания."}</p>
+      <p class="muted">${today}</p>
       ${rest.can_rest_today ? `<button class="action" ${state.busy ? "disabled" : ""}>Отдыхать сегодня</button>` : ""}
-      ${formStatus("today")}
+      ${formStatus("rest-today")}
     </form>
   </section>`;
 }
@@ -336,7 +410,9 @@ function goalPage(data) {
           ${scheduled ? " · с " + formatDate(scheduled.day) + " — " + (scheduled.target || "без цели") : ""}</small>
         </label>`;
     }).join("")}<button class="action" ${state.busy ? "disabled" : ""}>Сохранить цели</button>
-    ${formStatus("goal")}</form>${restSettings(data)}</div>`;
+    ${formStatus("goal")}</form>
+    <p class="muted schedule-history">Изменения расписания и целей сохраняют результаты за прошлые дни.</p>
+    ${trainingSettings(data)}${restSettings(data)}</div>`;
 }
 
 function releaseVideo() {
@@ -401,7 +477,7 @@ function render() {
   ).join("");
   const data = state.dashboard;
   if (!telegram?.initData) {
-    const launch = window.location.hostname === "reps.let45fc.com"
+    const launch = productionFrontend
       ? '<a class="action" href="https://t.me/pushups_count_bot?start=reps">Открыть в Telegram</a>' : "";
     view.innerHTML = `<div class="panel notice"><p>Откройте REPS из группы или меню бота в Telegram.</p>${launch}</div>`;
     return;
@@ -495,14 +571,15 @@ function selectedWeekdays(form) {
   return [...form.querySelectorAll("input:checked")].map((input) => Number(input.value));
 }
 function updateWeekdays(form) {
-  const atLimit = selectedWeekdays(form).length >= state.dashboard.rest.week_limit;
+  const atLimit = form.dataset.settings === "rest-schedule" &&
+    selectedWeekdays(form).length >= state.dashboard.rest.week_limit;
   for (const input of form.querySelectorAll("input")) {
-    input.disabled = state.busy || (!input.checked && atLimit);
+    input.disabled = state.busy || (!input.checked && (atLimit || "conflict" in input.dataset));
   }
 }
 document.addEventListener("change", (event) => {
   const form = event.target.form;
-  if (form?.dataset.settings === "weekdays") updateWeekdays(form);
+  if (form?.dataset.settings?.endsWith("-schedule")) updateWeekdays(form);
 });
 function goalChanges(form) {
   return Object.fromEntries(Object.keys(exercises).flatMap((key) => {
@@ -511,20 +588,35 @@ function goalChanges(form) {
     return value === (scheduled?.target ?? configured) ? [] : [[key, value]];
   }));
 }
+function settingsChange(form) {
+  const name = form.dataset.settings;
+  if (name === "goal") {
+    const goals = goalChanges(form);
+    return { resource: "goals", payload: { goals }, saved: "Цели сохранены.",
+      unchanged: !Object.keys(goals).length && "Цели без изменений." };
+  }
+  const resource = name.split("-")[0];
+  if (name.endsWith("-schedule")) {
+    const weekdays = selectedWeekdays(form);
+    return { resource, payload: { weekdays }, saved: "Расписание сохранено.",
+      unchanged: weekdays.join(",") === state.dashboard[resource].weekdays.join(",") && "Расписание без изменений." };
+  }
+  if (name === "training-attendance") {
+    const attended = !state.dashboard.training.training_attended;
+    return { resource, payload: { attended }, saved: attended ? "Тренировка подтверждена." : "Отметка снята." };
+  }
+  return { resource, payload: { today: true }, saved: "День отдыха добавлен." };
+}
 document.addEventListener("submit", async (event) => {
   const form = event.target;
   const name = form.dataset.settings;
   if (!name) return;
   event.preventDefault();
   if (state.busy) return;
-  const isGoal = name === "goal";
-  const payload = isGoal ? { goals: goalChanges(form) } :
-    name === "weekdays" ? { weekdays: selectedWeekdays(form) } : { today: true };
-  const unchanged = isGoal ? !Object.keys(payload.goals).length :
-    name === "weekdays" && payload.weekdays.join(",") === state.dashboard.rest.weekdays.join(",");
+  const { resource, payload, saved, unchanged } = settingsChange(form);
   const status = form.querySelector('[role="status"]');
   if (unchanged) {
-    status.textContent = isGoal ? "Цели без изменений." : "Расписание без изменений.";
+    status.textContent = unchanged;
     return;
   }
   state.busy = true;
@@ -534,14 +626,17 @@ document.addEventListener("submit", async (event) => {
   const controls = [...view.querySelectorAll("form :is(button,input):enabled")];
   controls.forEach((control) => { control.disabled = true; });
   try {
-    await api(isGoal ? "/api/goals" : "/api/rest", {
+    await api("/api/" + resource, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    state.status = { goal: "Цели сохранены.", weekdays: "Расписание сохранено.", today: "День отдыха добавлен." }[name];
+    state.status = saved;
     state.busy = false;
     await load();
+    if (name === "training-attendance") {
+      view.querySelector('[data-settings="training-attendance"] button')?.focus({ preventScroll: true });
+    }
   } catch (error) {
     state.status = error.message || "Не удалось сохранить изменения.";
     status.textContent = state.status;

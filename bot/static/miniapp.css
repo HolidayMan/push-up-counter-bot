@@ -84,10 +84,13 @@ a.action{display:inline-block;text-decoration:none}
 .action:disabled{opacity:.55}
 .video-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
 .video-actions a{color:inherit;text-underline-offset:3px}
-.rest-settings h2{margin:0 0 8px}
-.rest-settings form{margin-top:16px}
-.rest-settings form+form{border-top:1px solid #dfe1d7;padding-top:16px}
-.rest-settings form .action{margin-top:8px}
+.schedule-settings h2,.attendance h2{margin:0 0 8px}
+.schedule-settings form{margin-top:16px}
+.schedule-settings form+form{border-top:1px solid #dfe1d7;padding-top:16px}
+.schedule-settings form .action,.attendance button{margin-top:8px}
+.attendance{margin-top:12px}
+.schedule-history{margin:2px 0}
+.period-notes:not(:empty){display:grid;gap:4px;margin-bottom:12px}
 .weekday-fields{border:0;padding:0;margin:0;min-width:0}
 .weekday-fields legend{font-weight:650;margin-bottom:8px;padding:0}
 .weekdays{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;max-width:420px}

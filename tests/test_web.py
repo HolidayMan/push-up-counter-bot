@@ -5,9 +5,10 @@ import os
 import time
 import unittest
 import uuid
-from datetime import date
+from datetime import date, datetime
 from http.client import HTTPConnection
 from threading import Event
+from unittest.mock import patch
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
@@ -16,6 +17,8 @@ from psycopg.conninfo import make_conninfo
 from bot.ledger import complete, connect, initialize
 from bot.telegram import TelegramError
 from bot.web import (
+    PAGES_FRONTEND,
+    PAGES_ORIGIN,
     VIDEO_CHUNK_BYTES,
     RequestError,
     authenticate,
@@ -50,6 +53,96 @@ class FakeTelegram:
         if isinstance(self.response, Exception):
             raise self.response
         return self.response
+
+
+class PagesFrontendTest(unittest.TestCase):
+    def setUp(self):
+        self.api = FakeTelegram()
+        with patch.dict(os.environ, {"MINIAPP_PUBLIC_FRONTEND": PAGES_FRONTEND}):
+            server = start_web(
+                self.api,
+                GROUP,
+                ZoneInfo("UTC"),
+                port=0,
+                host="127.0.0.1",
+                connect_db=lambda: self.fail("unexpected database access"),
+            )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        self.addCleanup(self.conn.close)
+
+    def request(self, method, path, headers=None):
+        self.conn.request(method, path, headers=headers or {})
+        response = self.conn.getresponse()
+        response.read()
+        return response
+
+    def test_preflight_only_allows_pages_api_methods_and_headers(self):
+        for path, method in (
+            ("/api/dashboard?period=week", "GET"),
+            ("/api/goals", "POST"),
+            ("/api/video/42", "GET"),
+        ):
+            with self.subTest(path=path):
+                headers = {
+                    "Origin": PAGES_ORIGIN,
+                    "Access-Control-Request-Method": method,
+                    "Access-Control-Request-Headers": "authorization, Content-Type",
+                }
+                response = self.request("OPTIONS", path, headers)
+                self.assertEqual(response.status, 204)
+                self.assertEqual(
+                    response.headers["Access-Control-Allow-Origin"], PAGES_ORIGIN
+                )
+                self.assertEqual(
+                    response.headers["Access-Control-Allow-Methods"], method
+                )
+                self.assertIn(
+                    "Authorization", response.headers["Access-Control-Allow-Headers"]
+                )
+                response = self.request(
+                    "OPTIONS", path, dict(headers, Origin="https://other.invalid")
+                )
+                self.assertEqual(response.status, 403)
+                self.assertNotIn("Access-Control-Allow-Origin", response.headers)
+                headers["Access-Control-Request-Headers"] = (
+                    "authorization, x-unexpected"
+                )
+                response = self.request("OPTIONS", path, headers)
+                self.assertEqual(response.status, 403)
+                self.assertNotIn("Access-Control-Allow-Methods", response.headers)
+        self.assertFalse(hasattr(self.api, "last_call"))
+
+    def test_cors_errors_preserve_telegram_authentication(self):
+        response = self.request("GET", "/api/dashboard", {"Origin": PAGES_ORIGIN})
+        self.assertEqual(response.status, 401)
+        self.assertEqual(response.headers["Access-Control-Allow-Origin"], PAGES_ORIGIN)
+        self.assertEqual(response.headers["Vary"], "Origin")
+        self.api.response = {"status": "left", "user": {"id": 1}}
+        response = self.request(
+            "GET",
+            "/api/video/42",
+            {"Origin": PAGES_ORIGIN, "Authorization": "tma " + init_data()},
+        )
+        self.assertEqual(response.status, 403)
+        self.assertEqual(response.headers["Access-Control-Allow-Origin"], PAGES_ORIGIN)
+        self.assertEqual(self.api.last_call[0], "getChatMember")
+        response = self.request(
+            "GET", "/api/dashboard", {"Origin": "https://other.invalid"}
+        )
+        self.assertNotIn("Access-Control-Allow-Origin", response.headers)
+
+    def test_cutover_redirects_frontend_and_keeps_health_check_local(self):
+        for method, path in (
+            ("GET", "/?tgWebAppData=ignored"),
+            ("HEAD", "/index.html"),
+        ):
+            response = self.request(method, path)
+            self.assertEqual(response.status, 302)
+            self.assertEqual(response.headers["Location"], PAGES_FRONTEND)
+        self.assertEqual(self.request("GET", "/miniapp.js").status, 404)
+        self.assertEqual(self.request("GET", "/healthz").status, 200)
 
 
 class AuthenticationTest(unittest.TestCase):
@@ -310,6 +403,98 @@ class DashboardTest(unittest.TestCase):
             self.db.execute("SELECT uid FROM rest_days").fetchall(), [{"uid": 1}]
         )
 
+    def test_training_attendance_fulfills_targets_without_creating_reps(self):
+        for table in ("goals", "squat_goals"):
+            self.db.execute(f"INSERT INTO {table} VALUES (1,'2026-03-30',10)")
+        self.db.execute(
+            """INSERT INTO training_schedules VALUES
+               (1,'2026-03-30','{0,1}'),(1,'2026-04-01','{2}')"""
+        )
+        self.db.execute("INSERT INTO training_attendance VALUES (1,'2026-03-30')")
+        self.record(1, 1, "2026-03-30", "pushup", 3)
+        today = date(2026, 4, 1)
+        user = {"id": 1, "first_name": "One"}
+        board = dashboard(self.db, GROUP, user, today, {"period": "week"})
+        self.assertEqual(
+            board["period_training_days"], ["2026-03-30", "2026-03-31", "2026-04-01"]
+        )
+        self.assertEqual(board["period_training_attendance"], ["2026-03-30"])
+        self.assertTrue(board["training"]["can_confirm_training"])
+        self.assertEqual(board["exercises"]["pushup"]["period_done"], 3)
+        self.assertEqual(board["exercises"]["pushup"]["period_target"], 30)
+        self.assertEqual(board["exercises"]["pushup"]["period_fulfilled"], 10)
+        self.assertEqual(board["exercises"]["pushup"]["debt"], 10)
+        self.assertEqual(board["exercises"]["squat"]["period_done"], 0)
+        self.assertEqual(board["exercises"]["squat"]["period_fulfilled"], 10)
+        self.assertEqual(board["ranking"][0]["reps"], 3)
+
+    def test_training_requests_confirm_undo_and_reject_cross_member_writes(self):
+        self.db.execute("INSERT INTO training_schedules VALUES (1,'2026-03-30','{0}')")
+        api = FakeTelegram()
+        server = start_web(
+            api,
+            GROUP,
+            ZoneInfo("UTC"),
+            port=0,
+            host="127.0.0.1",
+            connect_db=lambda: connect(self.dsn),
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        self.addCleanup(conn.close)
+        headers = {
+            "Authorization": "tma " + init_data(),
+            "Content-Type": "application/json",
+        }
+
+        def request(path, payload, expected_status):
+            conn.request("POST", path, json.dumps(payload), headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, expected_status)
+            return json.load(response)
+
+        with patch("bot.web.datetime") as clock:
+            clock.now.return_value = datetime(2026, 3, 30)
+            api.response = {"status": "left", "user": {"id": 1}}
+            request("/api/training", {"attended": True}, 403)
+            api.response = {"status": "member", "user": {"id": 1}}
+            request("/api/training", {"uid": 2, "attended": True}, 400)
+            request("/api/training", {"attended": 1}, 400)
+            state = request("/api/training", {"attended": True}, 200)
+            self.assertTrue(state["training_attended"])
+            self.assertEqual(
+                self.db.execute("SELECT uid FROM training_attendance").fetchall(),
+                [{"uid": 1}],
+            )
+            self.assertEqual(
+                request("/api/rest", {"today": True}, 409),
+                {"error": "rest_training_conflict"},
+            )
+            state = request("/api/training", {"attended": False}, 200)
+            self.assertFalse(state["training_attended"])
+            self.assertTrue(state["can_confirm_training"])
+            scheduled = request("/api/training", {"weekdays": [1, 2, 4]}, 200)
+            self.assertEqual(scheduled["weekdays"], [1, 2, 4])
+            self.assertEqual(scheduled["effective_day"], "2026-03-31")
+            self.assertEqual(
+                request("/api/rest", {"weekdays": [1]}, 409),
+                {"error": "rest_training_conflict"},
+            )
+            request("/api/rest", {"weekdays": [6]}, 200)
+            self.assertEqual(
+                request("/api/training", {"weekdays": [1, 2, 4, 6]}, 409),
+                {"error": "rest_training_conflict"},
+            )
+            clock.now.return_value = datetime(2026, 4, 2)
+            self.assertEqual(
+                request("/api/training", {"attended": True}, 409),
+                {"error": "training_attendance_unavailable"},
+            )
+        self.assertEqual(
+            self.db.execute("SELECT uid FROM training_attendance").fetchall(), []
+        )
+
     def test_video_uses_registered_group_submission_and_streams_on_demand(self):
         self.record(7, 2, "2026-03-31", "squat", 13)
         allow_second_chunk = Event()
@@ -357,10 +542,11 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(response.status, 404)
         response.read()
         self.assertFalse(hasattr(api, "requested_file"))
-        conn.request("GET", "/api/video/7", headers=headers)
+        conn.request("GET", "/api/video/7", headers=dict(headers, Origin=PAGES_ORIGIN))
         response = conn.getresponse()
         self.assertEqual(response.status, 200)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.headers["Access-Control-Allow-Origin"], PAGES_ORIGIN)
         self.assertEqual(response.read(len(chunk)), chunk)
         self.assertFalse(closed.is_set())
         allow_second_chunk.set()
