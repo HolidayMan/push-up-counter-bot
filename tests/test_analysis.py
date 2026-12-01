@@ -1,7 +1,8 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from bot.analysis import best_effort_count
 
@@ -32,6 +33,54 @@ class ReviewTest(unittest.TestCase):
             self.run_readings([estimated, estimated]),
             (estimated, ["offline", "api"], 0),
         )
+
+    def test_paid_review_uses_configured_or_default_model(self):
+        path = Path("video.mp4")
+        cache = Path("cache")
+        local = {"status": "estimated", "estimate": 42}
+        reviewed = {"status": "counted", "count": 44}
+        for setting, expected_model in (
+            ({}, "gpt-6.1-terra"),
+            ({"OPENAI_VISION_MODEL": "  "}, "gpt-6.1-terra"),
+            ({"OPENAI_VISION_MODEL": "custom-review-model"}, "custom-review-model"),
+        ):
+            with (
+                self.subTest(setting=setting),
+                patch.dict(os.environ, setting, clear=True),
+                patch(
+                    "pushup_counter.count_video", side_effect=[local, reviewed]
+                ) as count,
+            ):
+                self.assertEqual(best_effort_count(path, "api", cache), reviewed)
+                self.assertEqual(
+                    count.call_args_list,
+                    [
+                        call(path, backend="offline", cache_dir=cache),
+                        call(
+                            path, backend="api", model=expected_model, cache_dir=cache
+                        ),
+                    ],
+                )
+
+    def test_offline_sampling_ignores_review_model(self):
+        local = {"status": "estimated", "estimate": 42}
+        with (
+            tempfile.TemporaryDirectory() as work,
+            patch.dict(os.environ, {"OPENAI_VISION_MODEL": "custom-review-model"}),
+            patch("pushup_counter.count_video", return_value=local) as count,
+            patch("bot.analysis.subprocess.run"),
+        ):
+            cache = Path(work)
+            path = cache / "video.mp4"
+            self.assertEqual(best_effort_count(path, "offline", cache)["estimate"], 42)
+            self.assertEqual(
+                count.call_args_list,
+                [
+                    call(path, backend="offline", cache_dir=cache),
+                    call(cache / "sample-11.mkv", backend="offline", cache_dir=cache),
+                    call(cache / "sample-13.mkv", backend="offline", cache_dir=cache),
+                ],
+            )
 
     def test_resampling_after_failed_review(self):
         initial = {"status": "estimated", "estimate": 42}

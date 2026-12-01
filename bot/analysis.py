@@ -1,8 +1,11 @@
 """Resolve a recording using local agreement, optional visual review and local estimates."""
 
 import logging
+import os
 import subprocess
 from collections import Counter
+
+DEFAULT_VISION_MODEL = "gpt-6.1-terra"
 
 
 def best_effort_count(path, backend, cache):
@@ -14,8 +17,9 @@ def best_effort_count(path, backend, cache):
 
     fallback = local
     if backend == "api":
+        model = os.getenv("OPENAI_VISION_MODEL", "").strip() or DEFAULT_VISION_MODEL
         try:
-            reviewed = count_video(path, backend="api", cache_dir=cache)
+            reviewed = count_video(path, backend="api", model=model, cache_dir=cache)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             logging.warning("Visual review unavailable: %s", type(exc).__name__)
         else:
