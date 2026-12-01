@@ -111,14 +111,14 @@ def serve(api, db, group, zone, backend):
     future = job = None
     with ThreadPoolExecutor(max_workers=1) as pool:
         while True:
-            if not meta(db, "commands_v2") and time.time() >= next_menu_attempt:
+            if not meta(db, "commands_v3") and time.time() >= next_menu_attempt:
                 commands = [
                     {"command": name, "description": description}
                     for name, description in (
-                        ("me", "Мой прогресс и долг"),
-                        ("goal", "Задать дневную цель"),
-                        ("top", "Лидеры за всё время и долги"),
-                        ("daily", "Дневной прогресс группы"),
+                        ("me", "Мой прогресс по упражнениям"),
+                        ("goal", "Дневные цели по упражнениям"),
+                        ("top", "Лидеры за всё время по упражнениям"),
+                        ("daily", "Дневной прогресс группы по упражнениям"),
                         ("menu", "Кнопки и подсказки"),
                     )
                 ]
@@ -132,7 +132,7 @@ def serve(api, db, group, zone, backend):
                     next_menu_attempt = time.time() + max(300, exc.delay)
                 else:
                     with db.transaction():
-                        remember(db, "commands_v2", 1)
+                        remember(db, "commands_v3", 1)
             if future and future.done():
                 try:
                     result = future.result()

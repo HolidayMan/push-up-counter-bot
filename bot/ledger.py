@@ -6,7 +6,10 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
 from psycopg.rows import dict_row
+
+GOAL_TABLES = {"pushup": "goals", "squat": "squat_goals"}
 
 
 def connect(dsn=""):
@@ -30,25 +33,40 @@ def meta(db, key, default=""):
     return row["value"] if row else default
 
 
-def progress(db, uid, day):
-    return group_progress(db, [uid], day)[uid]
+def progress(db, uid, day, exercise="pushup"):
+    return group_progress(db, [uid], day, exercise)[uid]
 
 
-def group_progress(db, uids, day):
+def group_progress(db, uids, day, exercise="pushup"):
+    table = sql.Identifier(GOAL_TABLES[exercise])
     goals = {uid: {} for uid in uids}
     reps = {uid: {} for uid in uids}
     for row in db.execute(
-        "SELECT uid,day,target FROM goals WHERE uid=ANY(%s) AND day<=%s",
-        (uids, day),
+        sql.SQL(
+            """SELECT uid,day,target AS amount,true AS goal FROM {}
+               WHERE uid=ANY(%s) AND day<=%s
+               UNION ALL
+               SELECT uid,day,SUM(reps),false FROM credited_sets
+               WHERE uid=ANY(%s) AND day<=%s AND exercise=%s GROUP BY uid,day"""
+        ).format(table),
+        (uids, day, uids, day, exercise),
     ):
-        goals[row["uid"]][row["day"]] = row["target"]
-    for row in db.execute(
-        """SELECT uid,day,sum(reps) AS total FROM sets
-           WHERE uid=ANY(%s) AND status='counted' AND day<=%s GROUP BY uid,day""",
-        (uids, day),
-    ):
-        reps[row["uid"]][row["day"]] = row["total"]
+        values = goals if row["goal"] else reps
+        values[row["uid"]][row["day"]] = row["amount"]
     return {uid: _balance(goals[uid], reps[uid], day) for uid in uids}
+
+
+def ranking(db, day, page, *, daily=False, exercise="pushup"):
+    score_day = sql.SQL("s.day = %s" if daily else "s.day <= %s")
+    return db.execute(
+        sql.SQL(
+            """SELECT p.uid,p.name,COALESCE(SUM(s.reps),0) AS score
+               FROM people p LEFT JOIN credited_sets s
+                 ON p.uid=s.uid AND s.exercise=%s AND {}
+               GROUP BY p.uid ORDER BY score DESC,p.name,p.uid LIMIT 16 OFFSET %s"""
+        ).format(score_day),
+        (exercise, day, page * 15),
+    ).fetchall()
 
 
 def _balance(goals, reps, day):
@@ -69,23 +87,33 @@ def _balance(goals, reps, day):
     return dict(
         today=today,
         target=target,
+        goal_configured=bool(goals),
         total=sum(reps.values()),
         remaining=max(0, target - today),
         debt=max(0, balance - max(0, today - target)),
     )
 
 
-def set_goal(db, uid, day, target):
-    active = db.execute(
-        "SELECT 1 FROM goals WHERE uid=%s AND day<=%s", (uid, day)
-    ).fetchone()
-    effective = (
-        (date.fromisoformat(day) + timedelta(days=1)).isoformat() if active else day
-    )
-    db.execute(
-        "INSERT INTO goals VALUES(%s,%s,%s) ON CONFLICT(uid,day) DO UPDATE SET target=excluded.target",
-        (uid, effective, target),
-    )
+def set_goal(db, uid, day, target, exercise="pushup"):
+    table = sql.Identifier(GOAL_TABLES[exercise])
+    with db.transaction():
+        db.execute("SELECT uid FROM people WHERE uid=%s FOR NO KEY UPDATE", (uid,))
+        existing = db.execute(
+            sql.SQL("SELECT 1 FROM {} WHERE uid=%s AND day<=%s LIMIT 1").format(table),
+            (uid, day),
+        ).fetchone()
+        effective = (
+            (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+            if existing
+            else day
+        )
+        db.execute(
+            sql.SQL(
+                """INSERT INTO {} (uid,day,target) VALUES(%s,%s,%s)
+                   ON CONFLICT(uid,day) DO UPDATE SET target=excluded.target"""
+            ).format(table),
+            (uid, effective, target),
+        )
     return effective
 
 
@@ -131,7 +159,10 @@ def complete(db, job, result, chat):
         status = "estimated"
     if status == "estimated":
         reps = estimate
-    if status in {"counted", "estimated"} and (type(reps) is not int or reps < 0):
+    exercise = result.get("exercise", "pushup")
+    if status in {"counted", "estimated"} and (
+        type(reps) is not int or reps < 0 or exercise not in ("pushup", "squat")
+    ):
         status = "error"
     if status not in {
         "counted",
@@ -141,6 +172,13 @@ def complete(db, job, result, chat):
         "duplicate",
     }:
         status = "error"
+    credited = status in {"counted", "estimated"}
+    squat_credit = credited and exercise == "squat"
+    stored_status = status
+    if squat_credit:
+        stored_status = "unresolved"
+    elif credited:
+        stored_status = "counted"
     with db.transaction():
         if status == "error" and job["attempts"] < 2:
             db.execute(
@@ -152,13 +190,14 @@ def complete(db, job, result, chat):
             """UPDATE sets SET status=%s,reps=%s,estimate=%s,detail=%s,attempts=attempts+1
                               WHERE mid=%s AND status='queued'""",
             (
-                "counted" if status == "estimated" else status,
-                reps if status in {"counted", "estimated"} else None,
-                estimate if status == "estimated" else None,
+                stored_status,
+                reps if credited and not squat_credit else None,
+                estimate if status == "estimated" and not squat_credit else None,
                 json.dumps(
                     {
                         k: result[k]
                         for k in (
+                            "exercise",
                             "exercise_variant",
                             "end_times_s",
                             "quorum",
@@ -173,14 +212,21 @@ def complete(db, job, result, chat):
             ),
         )
         if saved.rowcount:
+            if squat_credit:
+                db.execute(
+                    "INSERT INTO squat_credits (mid,reps,estimated) VALUES(%s,%s,%s)",
+                    (job["mid"], reps, status == "estimated"),
+                )
+            exercise_label = "приседаний" if squat_credit else "отжиманий"
+            estimate_label = " приседаний" if squat_credit else ""
             label = {
-                "counted": f"Засчитано отжиманий: {reps}.",
+                "counted": f"Засчитано {exercise_label}: {reps}.",
                 "error": "Не удалось обработать видео.",
                 "duplicate": "Этот ролик уже принят. Повторного начисления нет.",
-                "estimated": f"Засчитано по оценке: {reps}.",
+                "estimated": f"Засчитано{estimate_label} по оценке: {reps}.",
                 "unresolved": "Уверенно посчитать повторы не удалось. В зачёт ничего не добавлено.",
             }[status]
-            if job["origin_kind"] == "forward" and status in {"counted", "estimated"}:
+            if job["origin_kind"] == "forward" and credited:
                 name = db.execute(
                     "SELECT name FROM people WHERE uid=%s", (job["uid"],)
                 ).fetchone()["name"]

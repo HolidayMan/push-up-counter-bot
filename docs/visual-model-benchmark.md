@@ -36,3 +36,11 @@ We tested two separate [Decisions API](https://developers.openai.com/api/docs/gu
 On the 52-second submission, the pose detector counted 44 and motion counted 42. Terra agreed with motion. The earlier Astra run also confirmed 42 and cost $0.42244 before cache adjustments. The two fresh costs in the table include reported cache reads and writes. The additional recordings are excluded from the ten-original accuracy and cost totals.
 
 These ten originals are a small, known benchmark. Only three of them discriminate between paid models. Treat the observed request counts, accuracy and cost per clip as measurements on this set.
+
+## Exercise recognition benchmark
+
+The private exercise manifest adds a separate 38.3-second Telegram video note labelled by its sender as 20 squats to the ten human-labelled push-up originals. An exact match requires both the exercise and the repetition count. The manifest identifies each recording by a SHA-256 digest. Keep media and manifests outside Git.
+
+From the bot checkout, run `python -m benchmarks.exercises .local/exercise-benchmark/manifest.json` in the project environment with `PUSHUP_POSE_MODEL` pointing to the pose model. Pass `--case squat-01` to test the squat recording alone. The default backend runs locally. Pass `--backend api` to include configured paid visual review.
+
+Additional squat controls include [a weighted squat demonstration](https://commons.wikimedia.org/wiki/File:Squat_-_exercise_demonstration_video.webm) (2), [a barbell back squat](https://commons.wikimedia.org/wiki/File:Barbell_back_squat_exercise_demonstration.webm) (4) and [a squat with a frontal raise](https://commons.wikimedia.org/wiki/File:Squat_and_Frontal_Raise.webm) (6). A separate [deadlift clip](https://github.com/gkuarenas/squat-and-deadlift-counter/blob/main/videos/deadlift.mp4) checks for false credit.

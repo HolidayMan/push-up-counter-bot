@@ -153,9 +153,9 @@ class BotTest(unittest.TestCase):
             )["text"]
 
         self.send(text="/goal 100")
-        self.assertIn("Person 11\nДневная цель — 100", reply())
+        self.assertIn("Person 11\nОтжимания · Дневная цель — 100", reply())
         self.send(text="/me")
-        self.assertIn("Person 11\nСегодня: 0 из 100.", reply())
+        self.assertIn("Person 11\nОтжимания\nСегодня: 0 из 100.", reply())
         self.send(text="/goal 50")
         self.send(text="/daily")
         self.assertIn("Person 11 — сегодня 0 из 100 · осталось 100", reply())
@@ -184,6 +184,65 @@ class BotTest(unittest.TestCase):
             )
             self.assertTrue(reply().startswith("@another_user\n"), reply())
             self.assertIn("Дневная цель пока не задана", reply())
+
+    def test_goal_commands_keep_exercise_progress_separate(self):
+        def reply():
+            return json.loads(
+                self.db.execute(
+                    "SELECT payload FROM outbox ORDER BY id DESC LIMIT 1"
+                ).fetchone()["payload"]
+            )["text"]
+
+        self.send(text="/goal squat 40")
+        self.send(text="/me")
+        self.assertIn("Отжимания\nСегодня: 0.\nДневная цель пока не задана.", reply())
+        self.assertIn("Приседания\nСегодня: 0 из 40.", reply())
+        self.send(text="/goal pushup 20 squat 50")
+        self.assertIn("Отжимания · Дневная цель — 20.", reply())
+        self.assertIn("Приседания · Дневная цель — 50.", reply())
+        self.send("2026-03-29", text="/goal pushup 10 squat invalid")
+        self.assertIn("/goal pushup 50 squat 100", reply())
+        self.send("2026-03-29", text="/me")
+        self.assertIn("Отжимания\nСегодня: 0 из 20.", reply())
+        self.assertIn("Приседания\nСегодня: 0 из 50.", reply())
+        self.send("2026-03-29", text="/goal pushup off squat 60")
+        self.assertIn("Отжимания · Дневная цель отключена с 2026-03-30.", reply())
+        self.assertIn("Приседания · Дневная цель — 60.", reply())
+        self.send("2026-03-30", text="/me pushup")
+        self.assertIn("Отжимания\nСегодня: 0.\nЦель отключена.", reply())
+        self.assertIn("Долг за прошлые дни: 40.", reply())
+        self.assertNotIn("Приседания", reply())
+
+    def test_squat_results_and_group_views_use_only_squat_reps(self):
+        self.send(text="/goal pushup 40 squat 25")
+        self.record("2026-03-28", 100, uid=12)
+        mid = self.send(video=True)
+        job = self.db.execute("SELECT * FROM sets WHERE mid=%s", (mid,)).fetchone()
+        complete(
+            self.db, job, {"status": "counted", "count": 20, "exercise": "squat"}, -42
+        )
+
+        def reply():
+            return json.loads(
+                self.db.execute(
+                    "SELECT payload FROM outbox ORDER BY id DESC LIMIT 1"
+                ).fetchone()["payload"]
+            )
+
+        self.assertEqual(reply()["text"], "Засчитано приседаний: 20.")
+        self.send(text="/daily squat")
+        self.assertIn("Дневной прогресс · Приседания", reply()["text"])
+        self.assertIn("1. Person 11 — сегодня 20 из 25 · осталось 5", reply()["text"])
+        self.send(text="/top")
+        self.assertIn("Лидеры за всё время · Отжимания", reply()["text"])
+        self.assertIn("1. Person 12 — всего 100", reply()["text"])
+        buttons = reply()["reply_markup"]["inline_keyboard"]
+        self.assertIn(
+            {"text": "Приседания", "callback_data": "top:squat:0"}, buttons[0]
+        )
+        self.send(text="/top squat")
+        self.assertIn("Лидеры за всё время · Приседания", reply()["text"])
+        self.assertIn("1. Person 11 — всего 20 · осталось сегодня 5", reply()["text"])
 
     def test_daily_and_lifetime_rankings_have_independent_order_and_debt(self):
         def latest():
@@ -217,14 +276,20 @@ class BotTest(unittest.TestCase):
     def test_group_ranking_page_buttons_stay_in_view(self):
         for uid in range(101, 117):
             self.send(uid=uid, text="/start")
-        for view in ("daily", "top"):
+        for view, exercise in (
+            ("daily", "pushup"),
+            ("top", "pushup"),
+            ("daily", "squat"),
+            ("top", "squat"),
+        ):
+            prefix = view if exercise == "pushup" else f"{view}:{exercise}"
             for page, direction, text in (
                 (0, "→", "1. Person 101"),
                 (1, "←", "16. Person 116"),
             ):
                 cb = {
-                    "id": f"{view}-{page}",
-                    "data": f"{view}:{page}",
+                    "id": f"{view}-{exercise}-{page}",
+                    "data": f"{prefix}:{page}",
                     "from": {"id": 101, "first_name": "Person 101"},
                     "message": {
                         "message_id": 88,
@@ -246,7 +311,7 @@ class BotTest(unittest.TestCase):
                 self.assertIn(text, reply["text"])
                 self.assertEqual(
                     reply["reply_markup"]["inline_keyboard"][0],
-                    [{"text": direction, "callback_data": f"{view}:{1 - page}"}],
+                    [{"text": direction, "callback_data": f"{prefix}:{1 - page}"}],
                 )
 
     def test_retry_after_failure_and_crash_before_offset_acknowledgement(self):

@@ -3,26 +3,37 @@
 import time
 from datetime import datetime
 
-from .ledger import group_progress, post, progress, remember, set_goal
+from .ledger import group_progress, post, progress, ranking, remember, set_goal
 
+EXERCISES = {"pushup": "Отжимания", "squat": "Приседания"}
 MENU = [
     [
         {"text": "Мой прогресс", "callback_data": "me"},
-        {"text": "Дневная цель", "callback_data": "goal"},
+        {"text": "Дневные цели", "callback_data": "goal"},
     ],
     [
         {"text": "Лидеры", "callback_data": "top:0"},
         {"text": "Дневной прогресс", "callback_data": "daily:0"},
     ],
 ]
+GOAL_HELP = (
+    "Для отжиманий: /goal 100. Для приседаний: /goal squat 100.\n"
+    "Обе цели: /goal pushup 50 squat 100.\n"
+    "Отключить цель: /goal pushup off или /goal squat off.\n"
+    "Перейти на приседания: /goal pushup off squat 100."
+)
 HELP = (
-    "Пришли видеокружок или видео с отжиманиями. Я посчитаю повторы и запишу результат.\n"
-    "/goal 100 — задать свою цель\n/me — прогресс и долг\n/top — лидеры за всё время\n/daily — дневной прогресс группы"
+    "Пришли видеокружок или видео с отжиманиями либо приседаниями. "
+    "Я посчитаю повторы и запишу результат.\n"
+    + GOAL_HELP
+    + "\n/me — прогресс и долг\n/top — лидеры за всё время\n/daily — дневной прогресс группы"
 )
 
 
-def stats_text(db, uid, day):
-    s = progress(db, uid, day)
+def stats_text(db, uid, day, exercise=None):
+    if exercise is None:
+        return "\n\n".join(stats_text(db, uid, day, key) for key in EXERCISES)
+    s = progress(db, uid, day, exercise)
     today = f"Сегодня: {s['today']}"
     if s["target"]:
         parts = [
@@ -30,28 +41,32 @@ def stats_text(db, uid, day):
             f"Осталось сегодня: {s['remaining']}."
             if s["remaining"]
             else "Цель выполнена.",
-            f"Долг за прошлые дни: {s['debt']}.",
         ]
     else:
-        parts = [f"{today}.", "Дневная цель пока не задана."]
+        status = (
+            "Цель отключена."
+            if s["goal_configured"]
+            else "Дневная цель пока не задана."
+        )
+        parts = [f"{today}.", status]
+    if s["target"] or s["debt"]:
+        parts.append(f"Долг за прошлые дни: {s['debt']}.")
     parts.append(f"Всего: {s['total']}.")
-    return "\n".join(parts)
+    return "\n".join([EXERCISES[exercise], *parts])
 
 
-def leaderboard(db, day, page, view="top"):
+def ranking_action(view, exercise, page):
+    if exercise == "pushup":
+        return f"{view}:{page}"
+    return f"{view}:{exercise}:{page}"
+
+
+def leaderboard(db, day, page, view="top", exercise="pushup"):
     daily = view == "daily"
-    if daily:
-        score_day = "s.day = %s"
-    else:
-        score_day = "s.day <= %s"
-    rows = db.execute(
-        f"""SELECT p.uid,p.name,COALESCE(SUM(s.reps),0) AS score
-            FROM people p LEFT JOIN sets s ON p.uid=s.uid AND s.status='counted' AND {score_day}
-            GROUP BY p.uid ORDER BY score DESC,p.name,p.uid LIMIT 16 OFFSET %s""",
-        (day, page * 15),
-    ).fetchall()
-    balances = group_progress(db, [row["uid"] for row in rows[:15]], day)
-    lines = ["Дневной прогресс" if daily else "Лидеры за всё время"]
+    rows = ranking(db, day, page, daily=daily, exercise=exercise)
+    balances = group_progress(db, [row["uid"] for row in rows[:15]], day, exercise)
+    title = "Дневной прогресс" if daily else "Лидеры за всё время"
+    lines = [f"{title} · {EXERCISES[exercise]}"]
     for rank, row in enumerate(rows[:15], page * 15 + 1):
         s = balances[row["uid"]]
         if daily:
@@ -61,16 +76,58 @@ def leaderboard(db, day, page, view="top"):
         else:
             info = f"всего {s['total']}"
             if s["target"]:
-                info += f" · осталось сегодня {s['remaining']} · долг за прошлые дни {s['debt']}"
+                info += f" · осталось сегодня {s['remaining']}"
+            if s["target"] or s["debt"]:
+                info += f" · долг за прошлые дни {s['debt']}"
         if not s["target"]:
-            info += " · цель не задана"
+            info += " · цель отключена" if s["goal_configured"] else " · цель не задана"
         lines.append(f"{rank}. {row['name']} — {info}")
     pages = []
     if page:
-        pages.append({"text": "←", "callback_data": f"{view}:{page - 1}"})
+        pages.append(
+            {"text": "←", "callback_data": ranking_action(view, exercise, page - 1)}
+        )
     if len(rows) > 15:
-        pages.append({"text": "→", "callback_data": f"{view}:{page + 1}"})
-    return "\n".join(lines), ([pages] if pages else []) + MENU
+        pages.append(
+            {"text": "→", "callback_data": ranking_action(view, exercise, page + 1)}
+        )
+    exercises = [
+        {"text": label, "callback_data": ranking_action(view, key, 0)}
+        for key, label in EXERCISES.items()
+    ]
+    return "\n".join(lines), ([pages] if pages else []) + [exercises] + MENU
+
+
+def goal_targets(args):
+    if len(args) == 1:
+        args = ["pushup", *args]
+    if len(args) not in (2, 4):
+        return {}
+    targets = {}
+    for exercise, value in zip(args[::2], args[1::2]):
+        if exercise not in EXERCISES or exercise in targets:
+            return {}
+        if value == "off":
+            value = "0"
+        if not (value.isascii() and value.isdigit() and len(value) <= 6):
+            return {}
+        targets[exercise] = int(value)
+    return targets
+
+
+def goal_reply(db, uid, day, args):
+    targets = goal_targets(args)
+    if not targets:
+        return stats_text(db, uid, day) + "\n\n" + GOAL_HELP
+    lines = []
+    for exercise, target in targets.items():
+        effective = set_goal(db, uid, day, target, exercise)
+        label = EXERCISES[exercise]
+        if target:
+            lines.append(f"{label} · Дневная цель — {target}. Действует с {effective}.")
+        else:
+            lines.append(f"{label} · Дневная цель отключена с {effective}.")
+    return "\n".join(lines)
 
 
 def handle(db, update, *, group, zone, username):
@@ -177,34 +234,32 @@ def handle(db, update, *, group, zone, username):
             )
             return
         action = callback.get("data") if callback else cmd.lstrip("/")
-        view, _, page = (action or "").partition(":")
+        view, *params = (action or "").split(":")
+        if not callback:
+            params = [arg.lower() for arg in words[1:]]
+        exercise = None
+        if params and params[0] in EXERCISES:
+            exercise, *params = params
         buttons = MENU
-        if action == "me":
-            answer = stats_text(db, uid, day)
+        if view == "me" and not params:
+            answer = stats_text(db, uid, day, exercise)
         elif view in ("top", "daily") and (
-            action == view or (page.isascii() and page.isdigit() and len(page) <= 7)
+            not params
+            or (
+                callback
+                and len(params) == 1
+                and params[0].isascii()
+                and params[0].isdigit()
+                and len(params[0]) <= 7
+            )
         ):
-            answer, buttons = leaderboard(db, day, int(page or "0"), view)
+            page = int(params[0]) if params else 0
+            answer, buttons = leaderboard(db, day, page, view, exercise or "pushup")
         elif action == "goal":
-            if (
-                not callback
-                and len(words) == 2
-                and words[1].isascii()
-                and words[1].isdigit()
-                and 0 < len(words[1]) <= 6
-                and int(words[1]) > 0
-            ):
-                target = int(words[1])
-                effective = set_goal(db, uid, day, target)
-                answer = f"Дневная цель — {target}. Действует с {effective}."
-            else:
-                answer = (
-                    stats_text(db, uid, day)
-                    + "\nЧтобы задать цель, отправь /goal и число, например /goal 100."
-                )
+            answer = goal_reply(db, uid, day, [arg.lower() for arg in words[1:]])
         else:
             answer = HELP
-        if action in ("me", "goal"):
+        if view in ("me", "goal"):
             requester = f"@{actor['username']}" if actor.get("username") else name
             answer = f"{requester}\n{answer}"
         post(db, cid, answer, buttons=buttons, topic=topic)
