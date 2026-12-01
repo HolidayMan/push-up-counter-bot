@@ -34,7 +34,8 @@ const state = {
   tab: "stats",
   periods: { stats: "day", group: "day" },
   dates: { stats: null, group: null },
-  exercise: "pushup",
+  groupExercise: "pushup",
+  groupSort: "pushup",
   route: [],
   dashboard: null,
   error: "",
@@ -113,7 +114,9 @@ async function api(path, options = {}) {
 function dashboardPath(member, before) {
   const period = state.periods[state.tab] ?? "day";
   const date = state.dates[state.tab];
-  const query = new URLSearchParams({ exercise: state.exercise, period });
+  const exercise = state.tab === "group" && !member ? state.groupExercise : "pushup";
+  const query = new URLSearchParams({ exercise, period });
+  if (exercise === "all") query.set("sort", state.groupSort);
   if (date && period !== "all") query.set("date", date);
   if (member) query.set("member", member);
   if (before) query.set("history_before", before);
@@ -314,14 +317,35 @@ function detail(data, { set, index, deleteConfirm = false }) {
       </div>
       <p data-delete-status role="status" class="form-status"></p></section>` : ""}`;
 }
+function rankedName(member, viewer) {
+  const you = String(member.id) === String(viewer.id) ? " · вы" : "";
+  return `${member.rank}. ${escapeHtml(member.name)}${you}`;
+}
+function combinedRanking(data) {
+  const headings = Object.entries(exercises).map(([key, name]) => {
+    const active = state.groupSort === key;
+    return `<th scope="col" ${active ? 'aria-sort="descending"' : ""}>
+      <button data-sort="${key}">${name}${active ? ' <span aria-hidden="true">↓</span>' : ""}</button></th>`;
+  }).join("");
+  return `<table class="ranking-table" aria-label="Повторения по участникам">
+    <thead><tr><th scope="col">Участник</th>${headings}</tr></thead>
+    <tbody>${data.ranking.map((member) => `<tr>
+      <th scope="row"><button data-member="${escapeHtml(member.id)}">${rankedName(member, data.user)} ›</button></th>
+      ${Object.keys(exercises).map((key) => `<td>${member[key]}</td>`).join("")}</tr>`).join("")}</tbody>
+    </table>`;
+}
 function ranking(data) {
+  const choices = { all: "Вместе", ...exercises };
+  const empty = '<p class="muted">За этот период результатов нет.</p>';
+  const results = state.groupExercise === "all" ? combinedRanking(data) :
+    (data.ranking.length ? '<strong>По числу повторений</strong>' : "") +
+    data.ranking.map((member) => `<button data-member="${escapeHtml(member.id)}" class="line">
+      <span>${rankedName(member, data.user)}</span>
+      <strong>${member.reps} ›</strong></button>`).join("");
   return `<h1>Рейтинг группы</h1>${periodControls(data, true)}
-    <div class="switch exercise-switch" aria-label="Упражнение">${Object.entries(exercises).map(([key, name]) =>
-      `<button data-exercise="${key}" aria-pressed="${state.exercise === key}">${name}</button>`).join("")}</div>
-    <section class="panel"><strong>По числу повторений</strong>
-    ${data.ranking.map((member) => `<button data-member="${escapeHtml(member.id)}" class="line">
-      <span>${member.rank}. ${escapeHtml(member.name)}${String(member.id) === String(data.user.id) ? " · вы" : ""}</span>
-      <strong>${member.reps} ›</strong></button>`).join("") || '<p class="muted">За этот период результатов нет.</p>'}</section>`;
+    <div class="switch exercise-switch" aria-label="Упражнение">${Object.entries(choices).map(([key, name]) =>
+      `<button data-exercise="${key}" aria-pressed="${state.groupExercise === key}">${name}</button>`).join("")}</div>
+    <section class="panel">${results}${data.ranking.length ? "" : empty}</section>`;
 }
 function profile(data) {
   const subject = data.member ?? data.user;
@@ -662,9 +686,13 @@ document.addEventListener("click", (event) => {
   } else if (action.move) {
     state.dates[state.tab] = Number(action.move) < 0 ? dateOffset(data.start, -1) : dateOffset(data.end, 1);
     load();
-  } else if (action.exercise && action.exercise !== state.exercise) {
-    state.exercise = action.exercise;
+  } else if (action.exercise && action.exercise !== state.groupExercise) {
+    state.groupExercise = action.exercise;
     load();
+  } else if (action.sort && action.sort !== state.groupSort) {
+    state.groupSort = action.sort;
+    load().then(() => view.querySelector('[aria-sort="descending"] button')?.focus({ preventScroll: true }));
+    return;
   } else if (action.member) {
     rankingDashboard = data;
     state.route.push({ member: action.member });

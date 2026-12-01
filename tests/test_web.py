@@ -524,6 +524,64 @@ class DashboardTest(unittest.TestCase):
         day = dashboard(self.db, GROUP, user, today, {"period": "day"})
         self.assertEqual([(row["id"], row["reps"]) for row in day["ranking"]], [(3, 0)])
 
+    def test_combined_ranking_sorts_both_totals_and_keeps_goal_only_members(self):
+        self.db.execute("INSERT INTO people VALUES (3,'Three'),(4,'Four'),(5,'Five')")
+        self.db.execute(
+            """INSERT INTO squat_goals VALUES
+               (1,'2026-03-30',10),(4,'2026-03-30',10),(5,'2026-04-02',10)"""
+        )
+        self.db.execute("INSERT INTO goals VALUES (1,'2026-03-30',20)")
+        self.record(1, 1, "2026-03-30", "pushup", 20)
+        self.record(2, 1, "2026-03-31", "squat", 2)
+        self.record(3, 2, "2026-03-31", "squat", 15, estimated=True)
+        self.record(4, 3, "2026-03-31", "pushup", 20)
+        self.record(5, 3, "2026-03-29", "squat", 30)
+        today = date(2026, 4, 1)
+        user = {"id": 1, "first_name": "One"}
+
+        def ranking(period, sort="pushup"):
+            query = {"exercise": "all", "period": period, "sort": sort}
+            rows = dashboard(self.db, GROUP, user, today, query)["ranking"]
+            return [
+                (row["rank"], row["id"], row["pushup"], row["squat"]) for row in rows
+            ]
+
+        self.assertEqual(
+            ranking("week"),
+            [(1, 1, 20, 2), (2, 3, 20, 0), (3, 2, 0, 15), (4, 4, 0, 0)],
+        )
+        self.assertEqual(
+            ranking("week", "squat"),
+            [(1, 2, 0, 15), (2, 1, 20, 2), (3, 3, 20, 0), (4, 4, 0, 0)],
+        )
+        self.assertEqual(ranking("day"), [(1, 4, 0, 0), (2, 1, 0, 0)])
+        self.assertEqual(ranking("all", "squat")[0], (1, 3, 20, 30))
+
+    def test_combined_ranking_applies_the_limit_after_sorting(self):
+        self.db.execute(
+            """INSERT INTO people SELECT id,'Member ' || id
+               FROM generate_series(3,102) AS series(id)"""
+        )
+        self.db.execute(
+            """INSERT INTO sets(mid,uid,sent,day,file_id,status,reps,submitted_by,
+                                received_at,origin_kind)
+               SELECT id,id,0,'2026-03-30','test','counted',20,id,0,'direct'
+               FROM generate_series(3,102) AS series(id)"""
+        )
+        self.record(1, 2, "2026-03-30", "squat", 1)
+        user = {"id": 1, "first_name": "One"}
+        ranking = dashboard(
+            self.db,
+            GROUP,
+            user,
+            date(2026, 3, 30),
+            {"exercise": "all", "sort": "squat"},
+        )["ranking"]
+        self.assertEqual(len(ranking), 100)
+        self.assertEqual(
+            ranking[0], {"rank": 1, "id": 2, "name": "Two", "pushup": 0, "squat": 1}
+        )
+
     def test_rest_waives_historical_targets_and_preserves_credited_reps(self):
         for table in ("goals", "squat_goals"):
             self.db.execute(
