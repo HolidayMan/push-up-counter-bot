@@ -351,13 +351,15 @@ class MiniAppHandler(BaseHTTPRequestHandler):
         # Request lines and headers can contain private Telegram data.
         pass
 
-    def _headers(self, status, length, content_type):
+    def _headers(self, status, length, content_type, *, streaming=False):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(length))
+        if streaming:
+            self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
 
     def _send(self, status, body, content_type):
@@ -404,7 +406,7 @@ class MiniAppHandler(BaseHTTPRequestHandler):
                 remaining = int(length)
                 if not 0 < remaining <= MAX_VIDEO_BYTES:
                     raise RequestError(413, "video_too_large")
-                self._headers(200, remaining, "video/mp4")
+                self._headers(200, remaining, "video/mp4", streaming=True)
                 deadline = time.monotonic() + VIDEO_STREAM_SECONDS
                 try:
                     while remaining and time.monotonic() < deadline:
