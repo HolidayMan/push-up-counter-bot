@@ -29,6 +29,7 @@ const apiOrigin = productionFrontend ? productionApiOrigin : localFrontend ? pag
 const view = document.querySelector("#view");
 const avatar = document.querySelector("#avatar");
 const nav = document.querySelector("nav");
+const adminLink = document.querySelector("[data-admin]");
 const state = {
   tab: "stats",
   periods: { stats: "day", group: "day" },
@@ -102,6 +103,7 @@ async function api(path, options = {}) {
       if (Object.hasOwn(messages, error.error)) throw new Error(messages[error.error]);
     }
     if (response.status === 401 || response.status === 403) {
+      if (path === "/api/admin" && response.status === 403) throw new Error("Нет доступа к разделу.");
       throw new Error("Откройте REPS из группы или меню бота в Telegram.");
     }
     throw new Error("Не удалось получить данные. Попробуйте ещё раз.");
@@ -284,6 +286,9 @@ function history(data, exercise) {
         <b>${sets.reduce((sum, set) => sum + (set.reps ?? 0), 0)} повт.</b></div>${setRows(sets, data)}</section>`;
     }).join("") || '<p class="muted">За этот период подходов нет.</p>'}</div>${moreHistory(data)}`;
 }
+function isTelegramVideoLink(url) {
+  return typeof url === "string" && /^https:\/\/t\.me\/(?:c\/\d+|[A-Za-z0-9_]+)\/\d+(?:\/\d+)?$/.test(url);
+}
 function detail(data, { set, index, deleteConfirm = false }) {
   const rows = [
     ["Участник", (data.member ?? data.user).name],
@@ -292,7 +297,7 @@ function detail(data, { set, index, deleteConfirm = false }) {
     ["Подсчёт", setLabel(set)],
   ];
   const ownSet = String((data.member ?? data.user).id) === String(data.user.id);
-  const videoLink = set.video_url && /^https:\/\/t\.me\/(?:c\/\d+|[A-Za-z0-9_]+)\/\d+(?:\/\d+)?$/.test(set.video_url);
+  const videoLink = isTelegramVideoLink(set.video_url);
   return `<h1>Подход ${index}</h1><section class="panel">
     <div class="video-actions"><button data-watch class="action">Смотреть видео</button>
     ${videoLink ? `<a data-telegram href="${escapeHtml(set.video_url)}">Открыть в Telegram</a>` : ""}</div>
@@ -479,6 +484,87 @@ async function watchVideo(button) {
 }
 window.addEventListener("pagehide", releaseVideo);
 
+const adminStatuses = {
+  queued: "Ожидает подсчёта",
+  confirmed: "Подтверждён",
+  estimated: "Оценка",
+  unresolved: "Не удалось подсчитать",
+  error: "Ошибка обработки",
+  duplicate: "Повторная отправка",
+};
+const adminReasons = {
+  mixed_exercises: "В видео обнаружены разные упражнения.",
+  engine_dependency_or_provider_error: "Сбой системы распознавания.",
+  TelegramError: "Не удалось получить видео из Telegram.",
+  TimeoutError: "Время обработки истекло.",
+  TimeoutExpired: "Время обработки истекло.",
+};
+function adminCounts(rows) {
+  return `<dl class="grid admin-counts">${rows.map(([label, count]) =>
+    `<div class="card"><dt>${label}</dt><dd>${escapeHtml(count ?? "—")}</dd></div>`
+  ).join("")}</dl>`;
+}
+function adminEntry(entry, formatter) {
+  const { person, exercise, reps, status, reason, votes, received_at: receivedAt } = entry;
+  const outcome = Object.hasOwn(adminStatuses, status) ? adminStatuses[status] : "Нет результата";
+  const explanation = Object.hasOwn(adminReasons, reason) ? adminReasons[reason] :
+    status === "error" ? "Видео не удалось обработать." : "";
+  const measurements = [["pose", "Поза"], ["motion", "Движение"], ["vision", "Визуальная проверка"]]
+    .filter(([key]) => Number.isFinite(votes?.[key])).map(([key, label]) => label + " " + votes[key]);
+  return `<li class="line"><span><strong>${escapeHtml(person)}</strong> · ${exercises[exercise] ?? "Упражнение не определено"}</span>
+    <strong>${reps == null ? "" : escapeHtml(reps) + " повт. · "}${outcome}</strong>
+    ${receivedAt != null ? `<small class="muted">В группе: ${formatter.format(new Date(receivedAt * 1000))}</small>` : ""}
+    ${explanation ? `<small>${explanation}</small>` : ""}
+    ${measurements.length ? `<small class="muted">${measurements.join(" · ")}</small>` : ""}
+    ${isTelegramVideoLink(entry.video_url) ? `<small><a data-telegram href="${escapeHtml(entry.video_url)}">Открыть в Telegram</a></small>` : ""}</li>`;
+}
+function adminSummary({ timezone, revision, queue, outbox, processing, recent }) {
+  const formatter = new Intl.DateTimeFormat("ru-RU", { timeZone: timezone, dateStyle: "medium", timeStyle: "short" });
+  return `${revision ? `<p class="muted">Версия бота ${escapeHtml(revision)}</p>` : ""}
+    <h2>Очередь</h2>${adminCounts([
+      ["Видео в очереди", queue.pending], ["На повторной обработке", queue.retries],
+      ["Ответы в очереди", outbox.pending], ["Ошибки доставки", outbox.failed],
+    ])}
+    <h2>Результаты обработки</h2>
+    <p class="muted">${formatDate(processing.start)} — ${formatDate(processing.end)} · Сохранённые отправки по дате появления в группе</p>
+    ${adminCounts([
+      ["Подтверждено", processing.confirmed], ["Оценено", processing.estimated],
+      ["Без результата", processing.unresolved], ["Ошибки обработки", processing.error],
+      ["Дубликаты", processing.duplicate],
+    ])}
+    <h2>Последние отправки</h2>
+    ${recent.length ? `<ul class="panel admin-submissions">${recent.map((entry) => adminEntry(entry, formatter)).join("")}</ul>` :
+      '<p class="panel muted">Сохранённых отправок пока нет.</p>'}`;
+}
+async function loadAdmin(route) {
+  route.loading = true;
+  route.error = "";
+  render();
+  try {
+    const response = await api("/api/admin", { signal: route.controller.signal });
+    route.data = await response.json();
+  } catch (error) {
+    route.data = null;
+    route.error = error.message || "Не удалось загрузить данные.";
+  } finally {
+    route.loading = false;
+    if (state.route.at(-1) === route) {
+      render();
+      view.querySelector("[data-admin-refresh]")?.focus({ preventScroll: true });
+    }
+  }
+}
+
+function adminPage(route) {
+  return `<button data-back class="back">‹ Назад</button>
+    <div class="row admin-heading"><h1>Работа бота</h1>
+      <button class="action" data-admin-refresh ${route.loading ? "disabled" : ""}>Обновить</button>
+    </div>
+    ${route.loading ? '<p role="status">Загружаем данные…</p>' : ""}
+    ${route.error ? `<div class="panel"><p role="alert">${escapeHtml(route.error)}</p></div>` : ""}
+    ${route.data ? adminSummary(route.data) : ""}`;
+}
+
 function render() {
   releaseVideo();
   nav.hidden = !telegram?.initData;
@@ -486,6 +572,8 @@ function render() {
     `<button data-tab="${key}" ${state.tab === key ? 'aria-current="page"' : ""}>${icon(symbol)}<span>${title}</span></button>`
   ).join("");
   const data = state.dashboard;
+  const route = state.route.at(-1);
+  adminLink.hidden = !telegram?.initData || data?.is_admin !== true || Boolean(route?.admin);
   if (!telegram?.initData) {
     const launch = productionFrontend
       ? '<a class="action" href="https://t.me/pushups_count_bot?start=reps">Открыть в Telegram</a>' : "";
@@ -505,7 +593,10 @@ function render() {
   avatar.hidden = false;
   avatar.textContent = data.user.name.trim().split(/\s+/).slice(0, 2).map((part) => [...part][0]).join("").toUpperCase();
   avatar.setAttribute("aria-label", data.user.name);
-  const route = state.route.at(-1);
+  if (route?.admin && data.is_admin === true) {
+    view.innerHTML = adminPage(route);
+    return;
+  }
   if (route) {
     view.innerHTML = '<button data-back class="back">‹ Назад</button>' +
       (route.set ? detail(data, route) : route.exercise ? history(data, route.exercise) : profile(data));
@@ -546,7 +637,18 @@ document.addEventListener("click", (event) => {
     watchVideo(button);
     return;
   }
-  if (action.tab && action.tab !== state.tab) {
+  if ("admin" in action) {
+    if (data?.is_admin !== true || state.route.at(-1)?.admin) return;
+    const route = { admin: true, controller: new AbortController() };
+    state.route.push(route);
+    loadAdmin(route);
+    view.querySelector("[data-back]")?.focus({ preventScroll: true });
+  } else if ("adminRefresh" in action) {
+    const route = state.route.at(-1);
+    if (data?.is_admin === true && route?.admin && !route.loading) loadAdmin(route);
+    return;
+  } else if (action.tab && (action.tab !== state.tab || state.route.at(-1)?.admin)) {
+    state.route.at(-1)?.controller?.abort();
     rankingDashboard = null;
     state.tab = action.tab;
     state.route = [];
@@ -583,7 +685,14 @@ document.addEventListener("click", (event) => {
       cancelDelete();
       return;
     }
-    state.route.pop();
+    const leaving = state.route.pop();
+    if (leaving?.admin) {
+      leaving.controller.abort();
+      render();
+      adminLink.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+      return;
+    }
     if (rankingDashboard && state.route.length === 0) {
       historyLoad?.abort();
       state.dashboard = rankingDashboard;

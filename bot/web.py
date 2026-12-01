@@ -85,6 +85,15 @@ def _user_id(value):
     return type(value) is int and 0 < value < 2**52
 
 
+def _admin_user_id():
+    configured = os.getenv("ADMIN_TELEGRAM_USER_ID", "")
+    if re.fullmatch(r"[0-9]{1,16}", configured):
+        value = int(configured)
+        if _user_id(value):
+            return value
+    return None
+
+
 def authenticate(init_data, token, *, now=None):
     """Return a verified Telegram identity for fresh, unambiguous init data."""
     try:
@@ -378,6 +387,7 @@ def dashboard(db, group, user, today, query):
     day = today.isoformat()
     viewer = {"id": user["id"], "name": _name(user)}
     uid = viewer["id"]
+    is_admin = uid == _admin_user_id()
     if "member" in query:
         member_id = query["member"]
         if not re.fullmatch(r"[0-9]{1,16}", member_id) or not _user_id(int(member_id)):
@@ -424,6 +434,7 @@ def dashboard(db, group, user, today, query):
         "day": day,
         "user": viewer,
         "member": member,
+        "is_admin": is_admin,
         "start": first_day if start == "0001-01-01" else start,
         "end": end,
         "first_day": first_day,
@@ -435,6 +446,112 @@ def dashboard(db, group, user, today, query):
         "next_history": next_history,
         "chart": _chart(db, uid, end),
         "ranking": _ranking(db, exercise, start, end),
+    }
+
+
+ADMIN_STATUS_SQL = """
+    CASE
+        WHEN c.estimated OR s.estimate IS NOT NULL AND s.status='counted'
+            THEN 'estimated'
+        WHEN c.mid IS NOT NULL OR s.status='counted' THEN 'confirmed'
+        ELSE s.status
+    END
+"""
+ADMIN_REASONS = {
+    "mixed_exercises",
+    "unreadable_video",
+    "engine_dependency_or_provider_error",
+    "TelegramError",
+    "OSError",
+    "RuntimeError",
+    "ValueError",
+    "TimeoutError",
+    "TimeoutExpired",
+    "CalledProcessError",
+}
+
+
+def _admin_submission(row, group):
+    try:
+        detail = json.loads(row["detail"] or "{}")
+    except (ValueError, RecursionError):
+        detail = {}
+    if not isinstance(detail, dict):
+        detail = {}
+    quorum = detail.get("quorum")
+    votes = quorum.get("votes") if isinstance(quorum, dict) else None
+    if not isinstance(votes, dict):
+        votes = {}
+    reason = detail.get("reason")
+    if isinstance(reason, str) and reason.startswith("unreadable_video:"):
+        reason = "unreadable_video"
+    exercise = row["exercise"] or detail.get("exercise")
+    return {
+        "id": row["mid"],
+        "person": row["name"],
+        "sent": row["sent"],
+        "received_at": row["received_at"],
+        "status": row["status"],
+        "exercise": exercise if exercise in ("pushup", "squat") else None,
+        "reps": row["reps"] if row["status"] in ("confirmed", "estimated") else None,
+        "reason": reason
+        if isinstance(reason, str) and reason in ADMIN_REASONS
+        else None,
+        "votes": {
+            name: count
+            for name in ("pose", "motion", "vision")
+            if type(count := votes.get(name)) is int and 0 <= count < 2**31
+        },
+        "video_url": message_link(group, row["mid"], row["topic"]),
+    }
+
+
+def admin_overview(db, group, today, zone):
+    start = today - timedelta(days=6)
+    next_day = today + timedelta(days=1)
+    since, until = (
+        datetime.combine(day, datetime.min.time(), zone).timestamp()
+        for day in (start, next_day)
+    )
+    queue = db.execute(
+        """SELECT count(*) AS pending, count(*) FILTER (WHERE attempts>0) AS retries
+           FROM sets WHERE status='queued'"""
+    ).fetchone()
+    outbox = db.execute(
+        """SELECT count(*) FILTER (WHERE failed=0) AS pending,
+                  count(*) FILTER (WHERE failed<>0) AS failed FROM outbox"""
+    ).fetchone()
+    processing = dict.fromkeys(
+        ("confirmed", "estimated", "unresolved", "error", "duplicate"), 0
+    )
+    for row in db.execute(
+        f"""SELECT {ADMIN_STATUS_SQL} AS outcome, count(*) AS total
+            FROM sets s LEFT JOIN squat_credits c ON s.mid=c.mid AND s.status='unresolved'
+            WHERE s.received_at >= %s AND s.received_at < %s GROUP BY outcome""",
+        (int(since), int(until)),
+    ):
+        if row["outcome"] in processing:
+            processing[row["outcome"]] = row["total"]
+    recent = db.execute(
+        f"""SELECT s.mid,s.sent,s.received_at,s.topic,p.name,s.detail,
+                   {ADMIN_STATUS_SQL} AS status,
+                   CASE WHEN c.mid IS NOT NULL THEN 'squat'
+                        WHEN s.status IN ('counted','estimated') THEN 'pushup' END AS exercise,
+                   COALESCE(c.reps,s.reps,s.estimate) AS reps
+            FROM sets s JOIN people p ON s.uid=p.uid
+            LEFT JOIN squat_credits c ON s.mid=c.mid AND s.status='unresolved'
+            ORDER BY s.received_at DESC,s.mid DESC LIMIT 25"""
+    )
+    revision = os.getenv("BOT_REVISION", "")
+    return {
+        "timezone": zone.key,
+        "revision": revision
+        if re.fullmatch(r"(?:dev|[0-9a-f]{7,64})", revision)
+        else None,
+        "queue": queue,
+        "outbox": outbox,
+        "processing": dict(processing, start=start.isoformat(), end=today.isoformat()),
+        "recent": [_admin_submission(row, group) for row in recent],
     }
 
 
@@ -643,6 +760,7 @@ class MiniAppHandler(BaseHTTPRequestHandler):
             self._send(200, body, content_type)
             return
         dashboard_request = self.command == "GET" and path == "/api/dashboard"
+        admin_request = self.command == "GET" and path == "/api/admin"
         mutation = MUTATIONS.get(path) if self.command == "POST" else None
         delete_request = (
             DELETE_SET_PATH.fullmatch(path) if self.command == "POST" else None
@@ -650,7 +768,13 @@ class MiniAppHandler(BaseHTTPRequestHandler):
         video_request = (
             VIDEO_PATH.fullmatch(path) if self.command == "GET" and not query else None
         )
-        if not (dashboard_request or mutation or video_request or delete_request):
+        if not (
+            dashboard_request
+            or admin_request
+            or mutation
+            or video_request
+            or delete_request
+        ):
             raise RequestError(404, "not_found")
         auth = self.headers.get_all("Authorization", [])
         if len(auth) != 1:
@@ -660,7 +784,15 @@ class MiniAppHandler(BaseHTTPRequestHandler):
             self._video(int(video_request[1]))
             return
         today = datetime.now(self.server.zone).date()
-        if dashboard_request:
+        if admin_request:
+            if user["id"] != _admin_user_id():
+                raise RequestError(403, "admin_required")
+            if query:
+                raise RequestError(400, "invalid_request")
+            with closing(self.server.connect_db()) as db, db.transaction():
+                db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                result = admin_overview(db, self.server.group, today, self.server.zone)
+        elif dashboard_request:
             with closing(self.server.connect_db()) as db, db.transaction():
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 result = dashboard(db, self.server.group, user, today, _query(query))
@@ -728,7 +860,7 @@ class MiniAppHandler(BaseHTTPRequestHandler):
         path, _, _ = self.path.partition("?")
         if path in MUTATIONS or DELETE_SET_PATH.fullmatch(path):
             method = "POST"
-        elif path == "/api/dashboard" or VIDEO_PATH.fullmatch(path):
+        elif path in ("/api/dashboard", "/api/admin") or VIDEO_PATH.fullmatch(path):
             method = "GET"
         else:
             self._json(404, {"error": "not_found"})

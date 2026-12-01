@@ -23,6 +23,8 @@ Use `/goal squat 100` to change only the squat target. Use `/daily squat` or `/t
 
 ## Telegram Mini App
 
+Set `ADMIN_TELEGRAM_USER_ID` in the private environment file to the numeric Telegram ID of the owner. The owner sees a read-only operations screen with queue health and recent recognition results. An empty value disables access.
+
 Open **REPS** in the bot’s private chat menu or use **Открыть REPS** on a group menu reply to launch the app directly in the group context. The dashboard, group rankings, set history and personal goals use the same PostgreSQL ledger as the commands. Membership in the configured group is required. Video playback starts on request and streams the selected Telegram file through the bot. Workout media is never archived on the host. The video analysis worker uses temporary storage during recognition.
 
 To correct a set credited to you, open its detail, select **Удалить подход** and confirm. REPS updates totals and debt, removes playback and allows the video to be submitted again by its author. The bot also requests deletion of the submitted group copy. Telegram requires deletion rights and generally limits this to messages less than 48 hours old.

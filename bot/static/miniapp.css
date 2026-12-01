@@ -104,3 +104,14 @@ a.action{display:inline-block;text-decoration:none}
 
 .delete-set{margin-top:16px}
 .action.danger{background:#a1352b;color:#fff}
+
+.header-actions{display:flex;align-items:center;gap:12px}
+.admin-link{min-height:44px;padding:0 12px;border:1px solid #687261;border-radius:10px;font-size:14px;font-weight:650}
+.admin-counts{margin:0}
+.admin-counts dt{color:#5d6457;font-size:14px}
+.admin-counts dd{margin:4px 0 0;font-size:26px;font-weight:800}
+.admin-submissions{list-style:none;margin:0}
+.admin-submissions .line{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
+.admin-submissions .line>strong{font-size:14px}
+.admin-heading{flex-wrap:wrap;margin:20px 0 16px}
+.admin-heading h1{margin:0}
