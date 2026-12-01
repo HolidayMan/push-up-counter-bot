@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+# Keep the development template independent of any deployment shell environment.
+unset TELEGRAM_BOT_TOKEN GROUP_CHAT_ID OPENAI_API_KEY COUNTER_BACKEND POSTGRES_PASSWORD BOT_TIMEZONE
+export BOT_REVISION=dev
+compose() { docker compose -p push-up-counter-dev --env-file .env.dev "$@"; }
+
+case "${1:-}" in
+  init)
+    if [ -e .env.dev ]; then
+        echo ".env.dev already exists."
+        exit 0
+    fi
+    umask 077
+    password=$(openssl rand -hex 24)
+    (set -C; sed -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$password/" \
+                 -e 's/^COUNTER_BACKEND=.*/COUNTER_BACKEND=offline/' .env.example > .env.dev)
+    echo "Fill in TELEGRAM_BOT_TOKEN and GROUP_CHAT_ID in .env.dev, then run ./dev up."
+    ;;
+  up) compose up -d --build --wait ;;
+  logs) compose logs -f --tail=80 bot ;;
+  down) compose down ;;
+  test)
+    export TELEGRAM_BOT_TOKEN=ci-placeholder GROUP_CHAT_ID=-42 POSTGRES_PASSWORD=dev-temporary COUNTER_BACKEND=offline
+    # A unique project gives each test run disposable volumes and its own database.
+    checks() { docker compose -p "pushup-check-$$" --env-file /dev/null "$@"; }
+    trap 'checks down -v --remove-orphans' EXIT
+    checks build bot
+    checks up -d --wait db
+    checks run --rm --no-deps -T -e TEST_DATABASE_URL=dbname=postgres bot python -m unittest discover -s /checks -v
+    ;;
+  *) echo "Usage: ./dev {init|up|logs|down|test}" >&2; exit 2 ;;
+esac

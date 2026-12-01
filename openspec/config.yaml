@@ -1,0 +1,11 @@
+schema: spec-driven
+context: |
+  A Python Telegram bot calls the pinned push-up counting engine in the same process.
+  PostgreSQL stores the durable ledger and work queue. One deployment serves one group.
+  Documents and specifications are in English. Telegram replies are in Russian.
+rules:
+  specs:
+    - Describe observable outcomes with a requirement and at least one WHEN/THEN scenario.
+    - Cover duplicate delivery, attribution and retry behavior when a change affects credit.
+  tasks:
+    - Identify how the change can be checked in a local group or with disposable PostgreSQL.
