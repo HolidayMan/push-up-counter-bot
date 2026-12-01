@@ -84,3 +84,17 @@ a.action{display:inline-block;text-decoration:none}
 .action:disabled{opacity:.55}
 .video-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
 .video-actions a{color:inherit;text-underline-offset:3px}
+.rest-settings h2{margin:0 0 8px}
+.rest-settings form{margin-top:16px}
+.rest-settings form+form{border-top:1px solid #dfe1d7;padding-top:16px}
+.rest-settings form .action{margin-top:8px}
+.weekday-fields{border:0;padding:0;margin:0;min-width:0}
+.weekday-fields legend{font-weight:650;margin-bottom:8px;padding:0}
+.weekdays{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;max-width:420px}
+.weekday{position:relative;text-align:center;cursor:pointer}
+.weekday span{display:grid;place-items:center;min-height:44px;background:#efefea;border:1px solid #dfe1d7;border-radius:10px;font-size:14px}
+.weekday input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}
+.weekday input:checked+span{background:#d5f780;border-color:#a6c45c;font-weight:750}
+.weekday input:disabled+span{opacity:.55}
+.weekday input:focus-visible+span{outline:3px solid #718a24;outline-offset:1px}
+.form-status:empty{margin:0}

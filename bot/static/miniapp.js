@@ -1,6 +1,10 @@
 "use strict";
 
 const exercises = { pushup: "Отжимания", squat: "Приседания" };
+const weekdays = [
+  ["Пн", "Понедельник"], ["Вт", "Вторник"], ["Ср", "Среда"], ["Чт", "Четверг"],
+  ["Пт", "Пятница"], ["Сб", "Суббота"], ["Вс", "Воскресенье"],
+];
 const tabs = [
   ["stats", "Статистика", "chart"],
   ["group", "Группа", "group"],
@@ -27,6 +31,7 @@ const state = {
   dashboard: null,
   error: "",
   status: "",
+  statusForm: "",
   busy: false,
 };
 let activeLoad;
@@ -73,6 +78,12 @@ async function api(path, options = {}) {
     throw new Error("Не удалось подключиться. Попробуйте ещё раз.");
   }
   if (!response.ok) {
+    if (path === "/api/rest" && response.status === 409) {
+      const error = await response.json().catch(() => ({}));
+      if (error.error === "rest_quota_reached") {
+        throw new Error("На эту неделю уже запланированы или использованы два дня отдыха.");
+      }
+    }
     if (response.status === 401 || response.status === 403) {
       throw new Error("Откройте REPS из группы или меню бота в Telegram.");
     }
@@ -132,10 +143,18 @@ function debtCard(data) {
   const total = Object.values(data.exercises).reduce((sum, exercise) => sum + exercise.debt, 0);
   return `<details class="panel balance"><summary>${icon("debt")}
     <span>Общий долг<small>На сегодня, ${formatDate(data.day)}</small></span><strong>${total}</strong>${icon("down")}
-    </summary><p class="muted">Долг за завершённые дни. Сверх дневной цели повторы погашают долг по тому же упражнению.</p>
+    </summary><p class="muted">Долг за завершённые дни. Сверх дневной цели и в дни отдыха повторы погашают долг по тому же упражнению.</p>
     ${Object.entries(exercises).map(([key, name]) => `<div class="line"><span>${name}</span><b>${data.exercises[key].debt}</b></div>`).join("")}</details>`;
 }
+function restSummary(data) {
+  const days = data.period_rest_days ?? [];
+  if (!days.length) return "";
+  if (state.periods[state.tab] === "day") return "<small>День отдыха</small>";
+  const title = days.length === 1 ? "День отдыха" : "Дни отдыха";
+  return `<small>${title} · ${days.map((day) => formatDate(day)).join(", ")}</small>`;
+}
 function dashboard(data) {
+  const restDay = state.periods.stats === "day" && data.period_rest_days?.length > 0;
   const active = Object.entries(exercises).filter(([key]) => {
     const exercise = data.exercises[key];
     return exercise.period_done > 0 || exercise.period_target > 0 || data.history.some((set) => set.exercise === key);
@@ -149,7 +168,8 @@ function dashboard(data) {
     return `<button data-history="${key}" class="card"><span class="row"><strong>${name}</strong>${icon("open")}</span>
       <span class="num">${exercise.period_done}</span> ${exercise.period_target ? "/ " + exercise.period_target : "повт."}
       ${exercise.period_target ? meter(exercise.period_fulfilled, exercise.period_target) +
-        `<span class="line">Осталось <b>${Math.max(0, exercise.period_target - exercise.period_fulfilled)}</b></span>` : "<small>Без цели</small>"}</button>`;
+        `<span class="line">Осталось <b>${Math.max(0, exercise.period_target - exercise.period_fulfilled)}</b></span>` :
+        restDay ? "" : "<small>Без цели</small>"}</button>`;
   }).join("");
   const chart = data.chart ?? [];
   const charts = chart.length ? active.map(([key, name]) => {
@@ -165,10 +185,10 @@ function dashboard(data) {
   return `<h1>Моя статистика</h1>${periodControls(data)}
     <section class="hero"><strong>Повторения за ${state.periods.stats === "week" ? "неделю" : "день"}</strong>
       <div class="big">${done}</div>${target ? meter(fulfilled, target) +
-        `<small>Выполнено ${Math.round(100 * fulfilled / target)}% цели</small>` : ""}</section>
+        `<small>Выполнено ${Math.round(100 * fulfilled / target)}% цели</small>` : ""}${restSummary(data)}</section>
     ${debtCard(data)}
     ${cards ? `<h2>Упражнения</h2><div class="grid">${cards}</div>` :
-      '<p class="muted">За этот период целей и подсчитанных подходов нет.</p>'}
+      `<p class="muted">${restDay ? "За этот день подходов нет." : "За этот период целей и подсчитанных подходов нет."}</p>`}
     ${unclassified.length ? `<h2>Другие отправки</h2><div class="panel">${setRows(unclassified, data)}</div>` : ""}
     ${charts ? `<h2>Динамика</h2><div class="grid">${charts}</div>` : ""}${moreHistory(data)}`;
 }
@@ -243,6 +263,7 @@ function profile(data) {
   ).join("");
   return `<h1>${escapeHtml(subject.name)}</h1>
     <p>${formatDate(data.start ?? data.end)}${data.start && data.start !== data.end ? " — " + formatDate(data.end) : ""}</p>
+    ${restSummary(data)}
     <section class="panel">${rows}</section>`;
 }
 function moreHistory(data) {
@@ -268,18 +289,54 @@ async function loadMore(button) {
     button.disabled = false;
   }
 }
+function formStatus(name) {
+  return `<p class="form-status" role="status">${state.statusForm === name ? escapeHtml(state.status) : ""}</p>`;
+}
+function restSettings(data) {
+  const rest = data.rest;
+  if (!rest) return "";
+  const remaining = Math.max(0, rest.week_limit - rest.week_used);
+  const effective = rest.effective_day
+    ? `Расписание действует с ${formatDate(rest.effective_day)}.`
+    : "Расписание пока не задано.";
+  return `<section class="panel rest-settings">
+    <h2>Дни отдыха</h2>
+    <p class="muted">До двух дней в неделю, с понедельника по воскресенье. В день отдыха нет обязательных повторений. Сделанные повторы погашают прежний долг по тому же упражнению.</p>
+    <form data-settings="weekdays">
+      <fieldset class="weekday-fields" aria-describedby="rest-schedule">
+        <legend>Каждую неделю</legend>
+        <div class="weekdays">${weekdays.map(([short, full], index) => {
+          const checked = rest.weekdays.includes(index);
+          const disabled = state.busy || (!checked && rest.weekdays.length >= rest.week_limit);
+          return `<label class="weekday"><input type="checkbox" name="weekday" value="${index}" aria-label="${full}"
+            ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}><span aria-hidden="true">${short}</span></label>`;
+        }).join("")}</div>
+      </fieldset>
+      <p class="muted" id="rest-schedule">${effective} Изменения вступают в силу завтра. Цели и дни отдыха за прошлые даты сохраняются.</p>
+      <button class="action" ${state.busy ? "disabled" : ""}>Сохранить расписание</button>
+      ${formStatus("weekdays")}
+    </form>
+    <form data-settings="today">
+      <div class="row"><strong>Отдых сегодня</strong><small>Свободно на этой неделе: ${remaining} из ${rest.week_limit}</small></div>
+      <p class="muted">${rest.is_rest_day ? "Сегодня уже день отдыха." :
+        "Можно выбрать сегодня, если остался свободный день с учётом расписания."}</p>
+      ${rest.can_rest_today ? `<button class="action" ${state.busy ? "disabled" : ""}>Отдыхать сегодня</button>` : ""}
+      ${formStatus("today")}
+    </form>
+  </section>`;
+}
 function goalPage(data) {
-  return `<h1>Мои цели</h1><form data-goal class="panel"><strong>Повторения в день</strong>
+  return `<h1>Мои цели</h1><div class="stack"><form data-settings="goal" class="panel"><strong>Повторения в день</strong>
     <p class="muted">Первая цель действует с сегодняшнего дня, изменения — с завтрашнего. Введите 0, чтобы отключить упражнение.</p>
     ${Object.entries(exercises).map(([key, name]) => {
-      const { target, scheduled } = data.exercises[key];
+      const { target, configured_target: configured = target, scheduled } = data.exercises[key];
       return `<label class="field">${name}
-        <input name="${key}" type="number" inputmode="numeric" min="0" max="999999" required value="${scheduled?.target ?? target}">
-        <small>${target ? "Сегодня " + target + " повт." : "Сегодня без цели"}
+        <input name="${key}" type="number" inputmode="numeric" min="0" max="999999" required value="${scheduled?.target ?? configured}">
+        <small>${data.rest?.is_rest_day ? "Сегодня день отдыха" : target ? "Сегодня " + target + " повт." : "Сегодня без цели"}
           ${scheduled ? " · с " + formatDate(scheduled.day) + " — " + (scheduled.target || "без цели") : ""}</small>
         </label>`;
     }).join("")}<button class="action" ${state.busy ? "disabled" : ""}>Сохранить цели</button>
-    <p role="status">${escapeHtml(state.status)}</p></form>`;
+    ${formStatus("goal")}</form>${restSettings(data)}</div>`;
 }
 
 function releaseVideo() {
@@ -391,6 +448,7 @@ document.addEventListener("click", (event) => {
     state.tab = action.tab;
     state.route = [];
     state.status = "";
+    state.statusForm = "";
     load();
   } else if (action.period && action.period !== state.periods[state.tab]) {
     state.periods[state.tab] = action.period;
@@ -433,38 +491,63 @@ document.addEventListener("click", (event) => {
   }
   window.scrollTo(0, 0);
 });
+function selectedWeekdays(form) {
+  return [...form.querySelectorAll("input:checked")].map((input) => Number(input.value));
+}
+function updateWeekdays(form) {
+  const atLimit = selectedWeekdays(form).length >= state.dashboard.rest.week_limit;
+  for (const input of form.querySelectorAll("input")) {
+    input.disabled = state.busy || (!input.checked && atLimit);
+  }
+}
+document.addEventListener("change", (event) => {
+  const form = event.target.form;
+  if (form?.dataset.settings === "weekdays") updateWeekdays(form);
+});
+function goalChanges(form) {
+  return Object.fromEntries(Object.keys(exercises).flatMap((key) => {
+    const { target, configured_target: configured = target, scheduled } = state.dashboard.exercises[key];
+    const value = form.elements[key].valueAsNumber;
+    return value === (scheduled?.target ?? configured) ? [] : [[key, value]];
+  }));
+}
 document.addEventListener("submit", async (event) => {
   const form = event.target;
-  if (!("goal" in form.dataset)) return;
+  const name = form.dataset.settings;
+  if (!name) return;
   event.preventDefault();
   if (state.busy) return;
+  const isGoal = name === "goal";
+  const payload = isGoal ? { goals: goalChanges(form) } :
+    name === "weekdays" ? { weekdays: selectedWeekdays(form) } : { today: true };
+  const unchanged = isGoal ? !Object.keys(payload.goals).length :
+    name === "weekdays" && payload.weekdays.join(",") === state.dashboard.rest.weekdays.join(",");
+  const status = form.querySelector('[role="status"]');
+  if (unchanged) {
+    status.textContent = isGoal ? "Цели без изменений." : "Расписание без изменений.";
+    return;
+  }
   state.busy = true;
   state.status = "";
-  const buttons = [...view.querySelectorAll("form button")];
-  buttons.forEach((button) => { button.disabled = true; });
+  state.statusForm = name;
+  status.textContent = "Сохраняем…";
+  const controls = [...view.querySelectorAll("form :is(button,input):enabled")];
+  controls.forEach((control) => { control.disabled = true; });
   try {
-    const goals = Object.fromEntries(Object.keys(exercises).flatMap((key) => {
-      const { target, scheduled } = state.dashboard.exercises[key];
-      const value = form.elements[key].valueAsNumber;
-      return value === (scheduled?.target ?? target) ? [] : [[key, value]];
-    }));
-    if (!Object.keys(goals).length) {
-      view.querySelector('[role="status"]').textContent = "Цели без изменений.";
-      return;
-    }
-    await api("/api/goals", {
+    await api(isGoal ? "/api/goals" : "/api/rest", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ goals }),
+      body: JSON.stringify(payload),
     });
-    state.status = "Цели сохранены.";
+    state.status = { goal: "Цели сохранены.", weekdays: "Расписание сохранено.", today: "День отдыха добавлен." }[name];
+    state.busy = false;
     await load();
   } catch (error) {
-    state.status = error.message || "Не удалось сохранить цель.";
-    view.querySelector('[role="status"]').textContent = state.status;
+    state.status = error.message || "Не удалось сохранить изменения.";
+    status.textContent = state.status;
   } finally {
     state.busy = false;
-    view.querySelectorAll("form button").forEach((button) => { button.disabled = false; });
+    controls.forEach((control) => { control.disabled = false; });
   }
 });
 telegram?.ready();

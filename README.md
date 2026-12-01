@@ -27,6 +27,12 @@ Open **REPS** in the bot’s private chat menu or use **Открыть REPS** on
 
 Set `MINIAPP_URL` to the public HTTPS origin and reverse proxy it to the bot's loopback port (`MINIAPP_HOST_PORT`, default 18765). Enable the bot’s Main Mini App in BotFather and set it to the same HTTPS URL so group launch links work. The bot checks Main Mini App availability about once a minute and uses the private chat link until Telegram reports it enabled. Run `/menu` again to get the new link. Previously posted buttons keep their original URLs. The bot registers the private chat menu when it starts. For local Telegram testing, set a personal HTTPS tunnel as the Mini App URL in `.env.dev`; the generated local environment publishes port 18766. Leave the URL empty to run the polling bot alone. Production uses [reps.let45fc.com](https://reps.let45fc.com).
 
+### Rest days and goal history
+
+Open the Goals tab to choose up to two recurring weekdays or take a one-time rest day today. The allowance is personal and covers two distinct dates per Monday–Sunday week in the group timezone, including reserved weekdays. The recurring schedule changes tomorrow. The one-time option applies today. Each rest day waives targets for both exercises. Reps earned on rest days still count and can repay earlier debt for the same exercise.
+
+The first personal target starts on the day it is set. Changing an existing target takes effect the following day. If Monday's target was 100 and a participant completed 80, Monday closes with 20 overdue even if Tuesday's target becomes 50 or 150.
+
 ## Counting and storage
 
 A direct video is credited to its sender. A forwarded video is credited to the original Telegram user on the date of the original message. Forwards with a hidden user or a channel as the source receive no credit. Identical Telegram media IDs and identical video bytes are recognized as duplicates. Edited or re-encoded copies can evade those checks.
