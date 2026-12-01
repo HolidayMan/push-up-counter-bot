@@ -1,0 +1,57 @@
+name: CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TELEGRAM_BOT_TOKEN: ci-placeholder
+      POSTGRES_PASSWORD: ci-ephemeral-password
+      GROUP_CHAT_ID: "-42"
+      COUNTER_BACKEND: offline
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: docker compose build bot
+      - run: docker compose up -d --wait db
+      - name: Run integration tests against PostgreSQL
+        run: docker compose run --rm --no-deps -T -e TEST_DATABASE_URL=dbname=postgres bot python -m unittest discover -s /checks -v
+      - if: always()
+        run: docker compose down -v
+
+  deploy:
+    name: Deploy to Hetzner
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: hetzner-production
+      cancel-in-progress: false
+    steps:
+      - name: Deploy the tested commit
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          sshdir=$(mktemp -d)
+          trap 'rm -rf "$sshdir"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$sshdir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$sshdir/known_hosts"
+          printf '%s\n' "$GITHUB_SHA" | ssh -T -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$sshdir/known_hosts" \
+            -o ConnectTimeout=20 -o ServerAliveInterval=20 -i "$sshdir/key" "pushup-deploy@$DEPLOY_HOST"
