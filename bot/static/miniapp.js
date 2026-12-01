@@ -213,15 +213,6 @@ const goalLabels = {
 function dailyStatus(entry) {
   return entry.status === "complete" && entry.done < entry.target ? "★ Засчитана тренировка" : goalLabels[entry.status];
 }
-function goalHistory(days) {
-  if (!days.length) return "";
-  const streak = days.at(-1).streak;
-  const unit = new Intl.PluralRules("ru").select(streak);
-  const dayWord = { one: "день", few: "дня" }[unit] ?? "дней";
-  return `<details class="panel goal-history"><summary>Серия · <b>${streak} ${dayWord}</b></summary>
-    ${days.slice().reverse().map((entry) => `<div class="line"><span>${formatDate(entry.day)}</span>
-      <span>${dailyStatus(entry)}${entry.target ? " · " + entry.done + "/" + entry.target : ""}</span></div>`).join("")}</details>`;
-}
 function dashboard(data) {
   const restDay = state.periods.stats === "day" && data.period_rest_days?.length > 0;
   const attendedDay = state.periods.stats === "day" && data.period_training_attendance?.length > 0;
@@ -270,7 +261,6 @@ function dashboard(data) {
         `<div class="hero-progress"><small>Выполнено ${Math.round(100 * fulfilled / target)}% цели</small>
           <small>Осталось <b>${remaining}</b> повт.</small></div>` : ""}
       ${restSummary(data)}${trainingSummary(data)}</section>
-    ${goalHistory(days)}
     ${attendanceForm(data)}
     ${debtCard(data)}
     ${cards ? `<h2>Упражнения</h2><div class="grid">${cards}</div>` :
@@ -351,7 +341,8 @@ function rankedName(member, viewer) {
   const goal = member.today_goal;
   const status = goal ? `<small class="member-goal">Сегодня · ${goal.target ?
     (goal.status === "complete" ? goal.actual : goal.done) + "/" + goal.target + (goal.status === "complete" ? " · " + dailyStatus(goal) : " · В процессе") : goalLabels[goal.status]}</small>` : "";
-  return `${member.rank}. ${escapeHtml(member.name)}${you}${status}`;
+  const streak = goal?.streak == null ? "" : `<small class="member-streak">★ Daily streak · ${goal.streak}</small>`;
+  return `${member.rank}. ${escapeHtml(member.name)}${you}${status}${streak}`;
 }
 function combinedRanking(data) {
   const headings = Object.entries(exercises).map(([key, name]) => {
@@ -629,6 +620,7 @@ function render() {
   ).join("");
   const data = state.dashboard;
   const route = state.route.at(-1);
+  updateStreakButton(data?.viewer_streak);
   adminLink.hidden = !telegram?.initData || data?.is_admin !== true || Boolean(route?.admin);
   if (!telegram?.initData) {
     const launch = productionFrontend
@@ -646,9 +638,7 @@ function render() {
     view.innerHTML = '<p role="status">Загружаем статистику…</p>';
     return;
   }
-  avatar.hidden = false;
-  avatar.textContent = data.user.name.trim().split(/\s+/).slice(0, 2).map((part) => [...part][0]).join("").toUpperCase();
-  avatar.setAttribute("aria-label", data.user.name);
+  renderViewer(data.user);
   if (route?.admin && data.is_admin === true) {
     view.innerHTML = adminPage(route);
     return;
@@ -885,6 +875,103 @@ document.addEventListener("submit", async (event) => {
   } finally {
     state.busy = false;
     controls.forEach((control) => { control.disabled = false; });
+  }
+});
+const streakButton = document.querySelector("#streak-toggle");
+const streakDialog = document.querySelector("#streak-dialog");
+const streakContent = document.querySelector("#streak-content");
+const calendarMarks = {
+  complete: ["★", "Цель выполнена"], rest: ["★", "Выходной"], training: ["🏋", "Тренировка"],
+  frozen: ["❄", "Заморозка"], missed: ["−", "Пропуск"], pending: ["◌", "В процессе"],
+};
+let shownMonth;
+let calendarRequest;
+function renderViewer(user) {
+  avatar.hidden = false;
+  avatar.setAttribute("aria-label", user.name);
+  const photo = telegram.initDataUnsafe?.user?.photo_url;
+  if (avatar.dataset.viewer === String(user.id) && avatar.dataset.photo === (photo || "")) return;
+  avatar.dataset.viewer = String(user.id);
+  avatar.dataset.photo = photo || "";
+  const initials = user.name.trim().split(/\s+/).slice(0, 2).map((part) => [...part][0]).join("").toUpperCase();
+  avatar.textContent = initials;
+  if (typeof photo === "string" && photo.startsWith("https://")) {
+    const img = new Image();
+    img.alt = user.name;
+    img.referrerPolicy = "no-referrer";
+    img.onerror = () => { if (img.parentNode === avatar) avatar.textContent = initials; };
+    avatar.replaceChildren(img);
+    img.src = photo;
+  }
+}
+function updateStreakButton(streak) {
+  if (!streakButton) return;
+  streakButton.hidden = !streak;
+  if (!streak) return;
+  streakButton.querySelector("b").textContent = streak.days;
+  streakButton.style.setProperty("--fill", Math.round(100 * (streak.complete ? 1 : streak.progress)) + "%");
+  streakButton.classList.toggle("lit", streak.complete);
+  streakButton.setAttribute("aria-label", "Daily streak · " + streak.days + ". Открыть календарь");
+}
+function monthOffset(month, delta) {
+  const d = new Date(month + "-01T00:00:00Z");
+  d.setUTCMonth(d.getUTCMonth() + delta);
+  return d.toISOString().slice(0, 7);
+}
+function showMonth(streak, month, today) {
+  shownMonth = month;
+  const first = new Date(month + "-01T00:00:00Z");
+  const count = new Date(monthOffset(month, 1) + "-01T00:00:00Z");
+  count.setUTCDate(0);
+  const marks = new Map(streak.calendar.map(entry => [entry.day, entry]));
+  const cells = Array.from({length: count.getUTCDate()}, (_, i) => {
+    const day = month + "-" + String(i + 1).padStart(2, "0");
+    const entry = marks.get(day);
+    const status = entry?.status;
+    const mark = status === "complete" && entry.training ? ["★🏋", "Цель выполнена, тренировка"] : calendarMarks[status];
+    return `<span class="cal-day ${mark ? status : ""}" ${day === today ? 'aria-current="date"' : ""}
+      aria-label="${formatDate(day, true)}${mark ? ", " + mark[1] : ""}" role="img">
+      <span>${i + 1}</span><b aria-hidden="true">${mark?.[0] ?? ""}</b></span>`;
+  }).join("");
+  streakContent.innerHTML = `<p class="streak-balance">★ Daily streak · <b>${streak.days}</b>　❄ Заморозки · <b>${streak.freezes}</b></p>
+    <div class="row calendar-month"><button data-month="-1" aria-label="Предыдущий месяц"
+      ${month <= (streak.first_day || today).slice(0, 7) ? "disabled" : ""}>‹</button>
+      <strong>${first.toLocaleDateString("ru", {month:"long", year:"numeric", timeZone:"UTC"})}</strong>
+      <button data-month="1" aria-label="Следующий месяц" ${month >= today.slice(0, 7) ? "disabled" : ""}>›</button></div>
+    <div class="calendar-grid">${weekdays.map(([day]) => `<small>${day}</small>`).join("")}
+    ${'<span aria-hidden="true"></span>'.repeat((first.getUTCDay()+6)%7)}${cells}</div>
+    <div class="calendar-legend">${Object.entries(calendarMarks).map(([key,[symbol,label]]) =>
+      `<span><b class="${key}">${symbol}</b> ${label}</span>`).join("")}</div><p role="status" id="calendar-status"></p>`;
+}
+streakButton?.addEventListener("click", () => {
+  const data = state.dashboard;
+  if (!data?.viewer_streak) return;
+  showMonth(data.viewer_streak, data.day.slice(0, 7), data.day);
+  streakDialog.showModal();
+});
+streakDialog?.addEventListener("close", () => calendarRequest?.abort());
+streakDialog?.addEventListener("click", async event => {
+  if (event.target.closest("[data-close-streak]")) {
+    streakDialog.close();
+    return;
+  }
+  const button = event.target.closest("[data-month]");
+  if (!button || button.disabled) return;
+  const month = monthOffset(shownMonth, Number(button.dataset.month));
+  const status = streakContent.querySelector("#calendar-status");
+  status.textContent = "Загружаем месяц…";
+  calendarRequest?.abort();
+  const controller = new AbortController();
+  calendarRequest = controller;
+  try {
+    const response = await api("/api/dashboard?period=day&streak_month=" + month, {signal: controller.signal});
+    const data = await response.json();
+    if (controller.signal.aborted) return;
+    showMonth(data.viewer_streak, month, data.day);
+    (streakContent.querySelector(`[data-month="${button.dataset.month}"]:enabled`) ||
+      streakContent.querySelector("[data-month]:enabled"))?.focus();
+  } catch (error) {
+    if (!controller.signal.aborted) status.textContent = error.message;
   }
 });
 telegram?.ready();

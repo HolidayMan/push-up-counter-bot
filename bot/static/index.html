@@ -13,10 +13,15 @@
   <header><div>
     <span class="logo">REPS<i>/</i></span>
     <div class="header-actions">
+      <button type="button" id="streak-toggle" aria-haspopup="dialog" aria-controls="streak-dialog" hidden><span class="streak-star" aria-hidden="true">★</span><b>0</b></button>
       <button type="button" class="admin-link" data-admin hidden>Админ</button>
       <span class="avatar" id="avatar" hidden></span>
     </div>
   </div></header>
+  <dialog id="streak-dialog" aria-labelledby="streak-title">
+    <div class="row"><h2 id="streak-title">Daily streak</h2><button type="button" data-close-streak aria-label="Закрыть">×</button></div>
+    <div id="streak-content"></div>
+  </dialog>
   <main>
     <nav aria-label="Разделы" hidden></nav>
     <div id="view"><p role="status">Загружаем статистику…</p></div>

@@ -477,6 +477,7 @@ class DashboardTest(unittest.TestCase):
                         "actual": 0,
                         "target": 25,
                         "status": "pending",
+                        "streak": 1,
                     },
                 }
             ],
@@ -553,14 +554,20 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(historical["goal_days"][-1]["streak"], 2)
         self.assertEqual(
             historical["ranking"][0]["today_goal"],
-            {"done": 0, "actual": 0, "target": 20, "status": "pending"},
+            {"done": 0, "actual": 0, "target": 20, "status": "pending", "streak": 0},
         )
 
     def test_today_goal_excludes_squats_without_a_squat_target_in_every_ranking(self):
         self.db.execute("INSERT INTO goals VALUES (1,'2026-04-01',100)")
         self.record(1, 1, "2026-04-01", "pushup", 40)
         self.record(2, 1, "2026-04-01", "squat", 20)
-        expected = {"done": 40, "actual": 40, "target": 100, "status": "pending"}
+        expected = {
+            "done": 40,
+            "actual": 40,
+            "target": 100,
+            "status": "pending",
+            "streak": 0,
+        }
         for exercise in ("pushup", "squat", "all"):
             with self.subTest(exercise=exercise):
                 board = dashboard(
@@ -595,8 +602,85 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(corrected["goal_days"][-1]["streak"], 0)
         self.assertEqual(
             board["ranking"][0]["today_goal"],
-            {"done": 0, "actual": 0, "target": 10, "status": "pending"},
+            {"done": 0, "actual": 0, "target": 10, "status": "pending", "streak": 2},
         )
+
+    def test_viewer_streak_replays_freezes_training_and_full_month(self):
+        self.db.execute("INSERT INTO goals VALUES (1,'2026-03-01',10)")
+        for number in range(1, 11):
+            self.record(number, 1, f"2026-03-{number:02d}", "pushup", 10)
+        self.db.execute("INSERT INTO rest_days VALUES (1,'2026-03-11')")
+        self.db.execute("INSERT INTO training_schedules VALUES (1,'2026-03-12','{3}')")
+        self.db.execute("INSERT INTO training_attendance VALUES (1,'2026-03-19')")
+        board = dashboard(
+            self.db,
+            GROUP,
+            {"id": 1},
+            date(2026, 3, 16),
+            {"member": "2", "date": "2026-03-01", "period": "day"},
+        )
+        state = board["viewer_streak"]
+        self.assertEqual(
+            (state["days"], state["freezes"], state["first_day"]), (10, 0, "2026-03-01")
+        )
+        self.assertEqual(len(state["calendar"]), 31)
+        self.assertEqual(
+            [d["status"] for d in state["calendar"]][9:17],
+            [
+                "complete",
+                "rest",
+                "training",
+                "frozen",
+                "frozen",
+                "frozen",
+                "pending",
+                "none",
+            ],
+        )
+        self.assertFalse(state["complete"])
+        self.assertEqual(state["progress"], 0)
+        other_month = dashboard(
+            self.db, GROUP, {"id": 1}, date(2026, 3, 16), {"streak_month": "2026-02"}
+        )["viewer_streak"]
+        self.assertEqual(len(other_month["calendar"]), 28)
+        self.assertEqual(other_month["days"], 10)
+        self.assertTrue(all(d["status"] == "none" for d in other_month["calendar"]))
+        self.db.execute("UPDATE sets SET status='unresolved',reps=NULL WHERE mid=10")
+        corrected = dashboard(self.db, GROUP, {"id": 1}, date(2026, 3, 16), {})[
+            "viewer_streak"
+        ]
+        self.assertEqual(corrected["days"], 0)
+        self.assertEqual(corrected["calendar"][14]["status"], "missed")
+
+    def test_attended_training_counts_and_progress_stays_actual(self):
+        self.db.execute("INSERT INTO goals VALUES (1,'2026-03-30',100)")
+        self.db.execute(
+            "INSERT INTO training_schedules VALUES (1,'2026-03-30','{0,1}')"
+        )
+        self.db.execute("INSERT INTO training_attendance VALUES (1,'2026-03-30')")
+        self.record(1, 1, "2026-03-30", "pushup", 40)
+        state = dashboard(self.db, GROUP, {"id": 1}, date(2026, 3, 30), {})[
+            "viewer_streak"
+        ]
+        self.assertEqual(
+            (state["days"], state["complete"], state["progress"]), (1, True, 0.4)
+        )
+        self.assertEqual(state["calendar"][29]["status"], "complete")
+        self.assertTrue(state["calendar"][29]["training"])
+        self.assertEqual(state["calendar"][30]["status"], "training")
+        tomorrow = dashboard(
+            self.db, GROUP, {"id": 1}, date(2026, 4, 1), {"streak_month": "2026-03"}
+        )["viewer_streak"]
+        self.assertEqual(tomorrow["days"], 1)
+        self.assertEqual(tomorrow["calendar"][30]["status"], "training")
+        self.assertEqual(tomorrow["freezes"], 2)
+
+    def test_streak_month_rejects_invalid_month(self):
+        for month in ("2026-13", "2026-2", "0000-01", "invalid"):
+            with self.subTest(month=month), self.assertRaises(RequestError):
+                dashboard(
+                    self.db, GROUP, {"id": 1}, date(2026, 4, 1), {"streak_month": month}
+                )
 
     def test_ranking_includes_goal_only_participants_for_the_effective_period(self):
         self.db.execute("INSERT INTO people VALUES (3,'Three'),(4,'Four'),(5,'Five')")
@@ -679,7 +763,13 @@ class DashboardTest(unittest.TestCase):
                 "name": "Two",
                 "pushup": 0,
                 "squat": 1,
-                "today_goal": {"done": 0, "actual": 0, "target": 0, "status": "none"},
+                "today_goal": {
+                    "done": 0,
+                    "actual": 0,
+                    "target": 0,
+                    "status": "none",
+                    "streak": 0,
+                },
             },
         )
 

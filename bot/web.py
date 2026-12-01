@@ -1,5 +1,6 @@
 """Authenticated HTTP service for the Telegram Mini App."""
 
+import calendar
 import hashlib
 import hmac
 import json
@@ -260,7 +261,7 @@ def _rest_day_sql(uid, day):
     )
 
 
-def _daily_goals(db, uids, end, *, history=False, today=None):
+def _daily_goals(db, uids, end, *, history=False, today=None, raw=False):
     """Fetch independent daily goal progress for all requested participants at once."""
     rows = db.execute(
         sql.SQL(
@@ -281,7 +282,7 @@ def _daily_goals(db, uids, end, *, history=False, today=None):
                    SELECT uid,day,exercise,SUM(reps) AS reps FROM credited_sets
                    WHERE uid=ANY(%s) AND day BETWEEN %s AND %s GROUP BY uid,day,exercise
                )
-               SELECT d.uid,d.day::text AS day,{rest_day} AS rest,
+               SELECT d.uid,d.day::text AS day,{rest_day} AS rest,{training_day} AS training,
                    EXISTS(SELECT 1 FROM training_attendance t
                        WHERE t.uid=d.uid AND t.day=d.day::text) AS attended,
                    COALESCE(SUM(g.target),0)::bigint AS target,
@@ -295,7 +296,14 @@ def _daily_goals(db, uids, end, *, history=False, today=None):
                LEFT JOIN activity a ON a.uid=d.uid AND a.day=d.day::text
                    AND a.exercise=g.exercise
                GROUP BY d.uid,d.day ORDER BY d.uid,d.day"""
-        ).format(rest_day=_rest_day_sql(uid=sql.SQL("d.uid"), day=sql.SQL("d.day"))),
+        ).format(
+            rest_day=_rest_day_sql(uid=sql.SQL("d.uid"), day=sql.SQL("d.day")),
+            training_day=SCHEDULED_DAY_SQL.format(
+                schedules=sql.Identifier("training_schedules"),
+                uid=sql.SQL("d.uid"),
+                day=sql.SQL("d.day"),
+            ),
+        ),
         (uids, history, end, end, uids, "0001-01-01" if history else end, end),
     )
     result = {uid: [] for uid in uids}
@@ -326,8 +334,77 @@ def _daily_goals(db, uids, end, *, history=False, today=None):
                 streak=streaks[uid],
             )
         )
-    if history:
+        if raw:
+            result[uid][-1].update(training=row["training"], attended=row["attended"])
+    if history and not raw:
         result = {uid: days[-7:] for uid, days in result.items()}
+    return result
+
+
+def _streaks(db, uids, today, month=None):
+    histories = _daily_goals(db, uids, today, history=True, today=today, raw=True)
+    result = {}
+    for uid, history in histories.items():
+        days, freezes, block = 0, 2, 0
+        statuses = {}
+        for item in history:
+            status = item["status"]
+            if status == "complete":
+                days += 1
+                block += 1
+                if block == 10:
+                    freezes += 1
+                    block = 0
+            elif status == "rest":
+                block = 0
+            elif item["training"] and item["target"]:
+                status = "training"
+                block = 0
+            elif status == "missed":
+                block = 0
+                if freezes:
+                    freezes -= 1
+                    status = "frozen"
+                else:
+                    days = 0
+            elif status == "none":
+                block = 0
+            statuses[item["day"]] = status
+        current = (
+            history[-1]
+            if history and history[-1]["day"] == today
+            else {"done": 0, "actual": 0, "target": 0, "status": "none"}
+        )
+        state = dict(
+            days=days,
+            freezes=freezes,
+            progress=current["done"] / current["target"] if current["target"] else 0,
+            complete=current["status"] == "complete",
+            first_day=history[0]["day"] if history else None,
+            calendar=[],
+            today_goal={
+                key: current[key] for key in ("done", "actual", "target", "status")
+            },
+        )
+        state["today_goal"]["streak"] = days
+        if month:
+            first = date.fromisoformat(month + "-01")
+            length = calendar.monthrange(first.year, first.month)[1]
+            schedule = _period_calendar(
+                db, uid, first.isoformat(), first.replace(day=length).isoformat()
+            )
+            for number in range(1, length + 1):
+                day = first.replace(day=number).isoformat()
+                training = day in schedule["period_training_days"]
+                status = statuses.get(day, "none")
+                if day in schedule["period_rest_days"]:
+                    status = "rest"
+                elif training and status == "none":
+                    status = "training"
+                state["calendar"].append(
+                    dict(day=day, status=status, training=training)
+                )
+        result[uid] = state
     return result
 
 
@@ -383,10 +460,9 @@ def _ranking(db, exercise, start, end, sort_by, today):
         (end, end, exercises, start, end, start, start),
     )
     rows = list(rows)
-    daily = _daily_goals(db, [row["id"] for row in rows], today)
     today_goals = {
-        uid: {key: days[0][key] for key in ("done", "actual", "target", "status")}
-        for uid, days in daily.items()
+        uid: state["today_goal"]
+        for uid, state in _streaks(db, [row["id"] for row in rows], today).items()
     }
     if combined:
         return [
@@ -496,6 +572,13 @@ def dashboard(db, group, user, today, query):
         raise RequestError(400, "invalid_sort")
     start, end = _period(query, today)
     day = today.isoformat()
+    month = query.get("streak_month", day[:7])
+    try:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}", month):
+            raise ValueError
+        date.fromisoformat(month + "-01")
+    except ValueError:
+        raise RequestError(400, "invalid_streak_month") from None
     viewer = {"id": user["id"], "name": _name(user)}
     uid = viewer["id"]
     is_admin = uid == _admin_user_id()
@@ -541,7 +624,10 @@ def dashboard(db, group, user, today, query):
                             WHERE day<=%s AND cardinality(weekdays)>0)) AS day""",
         (day, day, day),
     ).fetchone()["day"]
+    viewer_streak = _streaks(db, [viewer["id"]], day, month)[viewer["id"]]
+    viewer_streak.pop("today_goal")
     return {
+        "viewer_streak": viewer_streak,
         "day": day,
         "user": viewer,
         "member": member,

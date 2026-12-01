@@ -129,7 +129,27 @@ a.action{display:inline-block;text-decoration:none}
 
 .hero .goal-target{font-size:clamp(17px,3vw,24px);letter-spacing:-.04em;font-weight:650}
 .goal-complete{background:radial-gradient(ellipse at 90% 15%,#fff5b4,transparent 58%),#d5f780;box-shadow:0 3px 20px #a0c44b36}
-.goal-history{margin-top:12px}
-.goal-history summary{cursor:pointer}
-.goal-history .line{font-size:13px}
 .member-goal{display:block;color:#54634a;font-size:12px;font-weight:500;line-height:1.35}
+.avatar img{width:100%;height:100%;border-radius:50%;object-fit:cover}
+#streak-toggle{display:inline-flex;align-items:center;gap:5px;min-height:44px;padding:0 3px;color:white;font-variant-numeric:tabular-nums}
+.streak-star{font-size:23px;background:linear-gradient(to top,#ffd557 var(--fill),#8d948c var(--fill));background-clip:text;-webkit-background-clip:text;color:transparent}
+.lit .streak-star{filter:drop-shadow(0 0 5px #ffe58b)}
+.member-streak{display:block;color:#73602d;font-size:12px}
+#streak-dialog{width:min(380px,calc(100% - 24px));max-height:85vh;overflow:auto;border:0;border-radius:20px;padding:20px;background:#fafbf6;color:#20261c}
+#streak-dialog::backdrop{background:#12171180}
+#streak-dialog h2{margin:0}
+#streak-dialog button{min-width:40px;min-height:40px;border-radius:12px;background:#e8ebdf;font-size:20px}
+.streak-balance{font-size:14px;margin:12px 0}
+.calendar-month{margin:18px 0 8px;text-transform:capitalize}
+.calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;text-align:center}
+.calendar-grid small{color:#636959}
+.cal-day{display:grid;place-items:center;min-height:43px;border-radius:9px;font-size:12px}
+.cal-day b{height:16px;line-height:1;font-size:16px}
+.cal-day[aria-current]{outline:1px solid #939c83}
+.cal-day.complete,.calendar-legend .complete{color:#836001;background:#fff0aa}
+.cal-day.rest,.calendar-legend .rest{color:#3374aa;background:#dfefff}
+.cal-day.frozen,.calendar-legend .frozen{color:#396f82;background:#d9f3f6}
+.cal-day.training{background:#e8eed9}
+.cal-day.missed{background:#eeeae6;color:#756964}
+.calendar-legend{display:flex;flex-wrap:wrap;gap:5px 12px;font-size:12px;margin:14px 0 0}
+#calendar-status:empty{display:none}
