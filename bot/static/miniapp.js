@@ -880,8 +880,9 @@ document.addEventListener("submit", async (event) => {
 const streakButton = document.querySelector("#streak-toggle");
 const streakDialog = document.querySelector("#streak-dialog");
 const streakContent = document.querySelector("#streak-content");
+const dumbbell = '<svg class="dumbbell" aria-hidden="true" viewBox="0 0 32 20" fill="currentColor"><rect x="1" y="6" width="4" height="8" rx="1"/><rect x="6" y="2" width="5" height="16" rx="1.5"/><rect x="10" y="8" width="12" height="4"/><rect x="21" y="2" width="5" height="16" rx="1.5"/><rect x="27" y="6" width="4" height="8" rx="1"/></svg>';
 const calendarMarks = {
-  complete: ["★", "Цель выполнена"], rest: ["★", "Выходной"], training: ["🏋", "Тренировка"],
+  complete: ["★", "Цель выполнена"], rest: ["★", "Выходной"], training: [dumbbell, "Тренировка"],
   frozen: ["❄", "Заморозка"], missed: ["−", "Пропуск"], pending: ["◌", "В процессе"],
 };
 let shownMonth;
@@ -928,7 +929,7 @@ function showMonth(streak, month, today) {
     const day = month + "-" + String(i + 1).padStart(2, "0");
     const entry = marks.get(day);
     const status = entry?.status;
-    const mark = status === "complete" && entry.training ? ["★🏋", "Цель выполнена, тренировка"] : calendarMarks[status];
+    const mark = status === "complete" && entry.training ? ["★" + dumbbell, "Цель выполнена, тренировка"] : calendarMarks[status];
     return `<span class="cal-day ${mark ? status : ""}" ${day === today ? 'aria-current="date"' : ""}
       aria-label="${formatDate(day, true)}${mark ? ", " + mark[1] : ""}" role="img">
       <span>${i + 1}</span><b aria-hidden="true">${mark?.[0] ?? ""}</b></span>`;
@@ -967,6 +968,7 @@ streakDialog?.addEventListener("click", async event => {
     const response = await api("/api/dashboard?period=day&streak_month=" + month, {signal: controller.signal});
     const data = await response.json();
     if (controller.signal.aborted) return;
+    if (!data.viewer_streak) { streakDialog.close(); load(); return; }
     showMonth(data.viewer_streak, month, data.day);
     (streakContent.querySelector(`[data-month="${button.dataset.month}"]:enabled`) ||
       streakContent.querySelector("[data-month]:enabled"))?.focus();

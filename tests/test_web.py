@@ -652,6 +652,24 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(corrected["days"], 0)
         self.assertEqual(corrected["calendar"][14]["status"], "missed")
 
+    def test_streak_visibility_uses_active_goals_even_on_rest_days(self):
+        self.record(1, 1, "2026-03-30", "pushup", 12)
+        self.db.execute(
+            "INSERT INTO squat_goals VALUES (1,'2026-03-31',25),(1,'2026-04-01',0)"
+        )
+        self.db.execute("INSERT INTO rest_days VALUES (1,'2026-03-31')")
+        for day, enabled in (
+            (date(2026, 3, 30), False),
+            (date(2026, 3, 31), True),
+            (date(2026, 4, 1), False),
+        ):
+            board = dashboard(self.db, GROUP, {"id": 1}, day, {"period": "all"})
+            self.assertEqual(board["viewer_streak"] is not None, enabled)
+            self.assertEqual(
+                board["ranking"][0]["today_goal"]["streak"] is not None, enabled
+            )
+            self.assertEqual(board["ranking"][0]["reps"], 12)
+
     def test_attended_training_counts_and_progress_stays_actual(self):
         self.db.execute("INSERT INTO goals VALUES (1,'2026-03-30',100)")
         self.db.execute(
@@ -768,7 +786,7 @@ class DashboardTest(unittest.TestCase):
                     "actual": 0,
                     "target": 0,
                     "status": "none",
-                    "streak": 0,
+                    "streak": None,
                 },
             },
         )

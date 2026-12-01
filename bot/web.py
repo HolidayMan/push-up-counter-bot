@@ -335,7 +335,11 @@ def _daily_goals(db, uids, end, *, history=False, today=None, raw=False):
             )
         )
         if raw:
-            result[uid][-1].update(training=row["training"], attended=row["attended"])
+            result[uid][-1].update(
+                training=row["training"],
+                attended=row["attended"],
+                has_goal=row["target"] > 0,
+            )
     if history and not raw:
         result = {uid: days[-7:] for uid, days in result.items()}
     return result
@@ -386,8 +390,8 @@ def _streaks(db, uids, today, month=None):
                 key: current[key] for key in ("done", "actual", "target", "status")
             },
         )
-        state["today_goal"]["streak"] = days
-        if month:
+        state["today_goal"]["streak"] = days if current.get("has_goal") else None
+        if month and current.get("has_goal"):
             first = date.fromisoformat(month + "-01")
             length = calendar.monthrange(first.year, first.month)[1]
             schedule = _period_calendar(
@@ -625,7 +629,8 @@ def dashboard(db, group, user, today, query):
         (day, day, day),
     ).fetchone()["day"]
     viewer_streak = _streaks(db, [viewer["id"]], day, month)[viewer["id"]]
-    viewer_streak.pop("today_goal")
+    if viewer_streak.pop("today_goal")["streak"] is None:
+        viewer_streak = None
     return {
         "viewer_streak": viewer_streak,
         "day": day,

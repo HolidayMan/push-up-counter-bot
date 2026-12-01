@@ -153,3 +153,32 @@ a.action{display:inline-block;text-decoration:none}
 .cal-day.missed{background:#eeeae6;color:#756964}
 .calendar-legend{display:flex;flex-wrap:wrap;gap:5px 12px;font-size:12px;margin:14px 0 0}
 #calendar-status:empty{display:none}
+
+:root{color-scheme:light dark}
+.dumbbell{width:21px;height:16px;vertical-align:middle}
+.cal-day b:has(.dumbbell){display:inline-flex;align-items:center}
+.cal-day.complete .dumbbell{width:17px}
+@media(prefers-color-scheme:dark){
+  body{background:#121611;color:#edf1e8}
+  .card,.panel,#streak-dialog{background:#21271f;color:#edf1e8;border-color:#40493a}
+  .switch,.weekday span,#streak-dialog button{background:#30372d;border-color:#4b5645}
+  .switch [aria-pressed=true],.arrows button,.back,.field input{background:#394335;color:#f2f6ec;border-color:#57644f}
+  .hero{background:#334922;color:#f0ffda}
+  .goal-complete{background:radial-gradient(ellipse at 90% 15%,#56572c,transparent 58%),#334922}
+  .hero small{color:#d7e8c1}
+  .meter,.hero .meter{background:#49593e}
+  .meter b,.bars i:last-child{background:#cee998}
+  .bars i{background:#869d70}
+  .action,.weekday input:checked+span{background:#c9e69c;color:#17220d}
+  .action.danger{background:#8c3834;color:white}
+  .muted,.member-goal,.period,.balance summary small,.admin-counts dt,.calendar-grid small{color:#bdc6b6}
+  .member-streak{color:#e6cf88}
+  .line,.ranking-table th,.ranking-table td,.schedule-settings form+form{border-color:#40493a}
+  .ranking-table th[aria-sort] button{color:#c6e99a}
+  .cal-day.complete,.calendar-legend .complete{color:#ffe28c;background:#494026}
+  .cal-day.rest,.calendar-legend .rest{color:#a7d7ff;background:#253c4d}
+  .cal-day.frozen,.calendar-legend .frozen{color:#abe7ec;background:#234044}
+  .cal-day.training,.calendar-legend .training{color:#d1f6b6;background:#30412a}
+  .cal-day.missed{color:#cfbfba;background:#3a3331}
+  button:focus-visible,input:focus-visible,a:focus-visible{outline-color:#cee998}
+}
