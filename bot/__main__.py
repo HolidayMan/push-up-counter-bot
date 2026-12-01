@@ -108,6 +108,7 @@ def serve(api, db, group, zone, backend):
         "Connected as @%s for group polling with the %s engine", username, backend
     )
     miniapp_url = os.getenv("MINIAPP_URL", "").strip()
+    command_revision = "4:reps" if miniapp_url else "4"
     if miniapp_url:
         from .web import start_web
 
@@ -143,7 +144,10 @@ def serve(api, db, group, zone, backend):
                 except TelegramError as exc:
                     next_web_menu_attempt = time.time() + max(60, exc.delay)
                     logging.warning("Mini App menu unavailable: status %s", exc.status)
-            if not meta(db, "commands_v3") and time.time() >= next_menu_attempt:
+            if (
+                meta(db, "commands_revision") != command_revision
+                and time.time() >= next_menu_attempt
+            ):
                 commands = [
                     {"command": name, "description": description}
                     for name, description in (
@@ -154,6 +158,10 @@ def serve(api, db, group, zone, backend):
                         ("menu", "Кнопки и подсказки"),
                     )
                 ]
+                if miniapp_url:
+                    commands.insert(
+                        0, {"command": "reps", "description": "Открыть REPS"}
+                    )
                 try:
                     api.call(
                         "setMyCommands",
@@ -164,7 +172,7 @@ def serve(api, db, group, zone, backend):
                     next_menu_attempt = time.time() + max(300, exc.delay)
                 else:
                     with db.transaction():
-                        remember(db, "commands_v3", 1)
+                        remember(db, "commands_revision", command_revision)
             if future and future.done():
                 try:
                     result = future.result()

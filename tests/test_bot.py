@@ -45,6 +45,7 @@ class BotTest(unittest.TestCase):
         stable_id=None,
         miniapp_url="",
         has_main_web_app=False,
+        topic=None,
     ):
         self.mid += 1
         msg = dict(
@@ -58,6 +59,8 @@ class BotTest(unittest.TestCase):
             text=text,
         )
         msg["from"] = dict(id=uid, first_name="Person " + str(uid))
+        if topic is not None:
+            msg.update(is_topic_message=True, message_thread_id=topic)
         if video:
             msg["video_note"] = {
                 "file_id": f"xyz-{self.mid}",
@@ -106,6 +109,34 @@ class BotTest(unittest.TestCase):
                 [{"text": "Открыть REPS", "url": "https://t.me/testbot?startapp=reps"}],
             )
         self.assertEqual(private[0][0]["web_app"]["url"], url)
+
+    def test_reps_posts_one_pinnable_button_in_the_requesting_topic(self):
+        url = "https://example.test"
+        self.send(
+            text="/reps@TestBot",
+            miniapp_url=url,
+            has_main_web_app=True,
+            topic=23,
+        )
+        self.send(text="/reps", miniapp_url=url)
+        self.send(text="/reps", group=False, miniapp_url=url)
+        self.send(text="/reps@OtherBot", miniapp_url=url)
+        self.send(text="/reps")
+        rows = self.db.execute("SELECT payload FROM outbox ORDER BY id").fetchall()
+        direct, fallback, unavailable = [json.loads(row["payload"]) for row in rows]
+        self.assertEqual(direct["chat_id"], -42)
+        self.assertEqual(direct["message_thread_id"], 23)
+        self.assertEqual(direct["text"], "REPS · Дневник тренировок")
+        self.assertEqual(
+            direct["reply_markup"]["inline_keyboard"],
+            [[{"text": "Открыть REPS", "url": "https://t.me/testbot?startapp=reps"}]],
+        )
+        self.assertEqual(
+            fallback["reply_markup"]["inline_keyboard"],
+            [[{"text": "Открыть REPS", "url": "https://t.me/testbot?start=reps"}]],
+        )
+        self.assertEqual(unavailable["text"], "REPS пока недоступен.")
+        self.assertNotIn("reply_markup", unavailable)
 
     def test_owner_and_debt_across_dst(self):
         self.send(text="/start")
