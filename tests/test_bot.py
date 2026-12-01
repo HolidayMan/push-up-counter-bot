@@ -176,7 +176,7 @@ class BotTest(unittest.TestCase):
         while self.db.execute("SELECT count(*) FROM outbox").fetchone()["count"]:
             deliver(api, self.db)
         self.assertTrue(
-            any(reply["text"] == "Засчитано по оценке: 35." for reply in api.sent)
+            any(reply["text"] == "Засчитано отжиманий: 35." for reply in api.sent)
         )
         ranking = api.sent[-1]["text"]
         self.assertIn("2. Person 12 — всего 25 · цель не задана", ranking)
@@ -419,6 +419,65 @@ class BotTest(unittest.TestCase):
         self.assertEqual(api.call.call_args.args, ("sendMessage",))
         self.assertIn("не удалось", api.call.call_args.kwargs["text"])
 
+    def test_uncredited_results_explain_the_reason_without_credit(self):
+        cases = [
+            (
+                {"status": "unresolved", "reason": "mixed_exercises"},
+                "Подход не засчитан: распознавание нашло признаки и отжиманий, и приседаний.",
+            ),
+            (
+                {"status": "unresolved", "reason": "partial_squat_coverage"},
+                "Подход не засчитан: по видео удалось распознать только часть приседаний.",
+            ),
+            (
+                {
+                    "status": "unresolved",
+                    "quorum": {"votes": {"pose": 6, "motion": 9, "vision": None}},
+                },
+                "Подход не засчитан: способы подсчёта дали разные результаты (по позе — 6, по движению — 9).",
+            ),
+            (
+                {
+                    "status": "unresolved",
+                    "quorum": {"votes": {"pose": 6, "motion": 6, "vision": 4}},
+                },
+                "Подход не засчитан: способы подсчёта дали разные результаты (по позе — 6, по движению — 6, при проверке кадров — 4).",
+            ),
+            (
+                {"status": "unresolved", "method": "incomplete_visibility"},
+                "Подход не засчитан: движение видно недостаточно хорошо для надёжного подсчёта.",
+            ),
+            (
+                {
+                    "status": "unresolved",
+                    "quorum": {"votes": {"pose": 6, "motion": 6, "vision": None}},
+                },
+                "Подход не засчитан: не удалось надёжно распознать упражнение или посчитать повторы.",
+            ),
+            (
+                {"status": "error", "reason": "unreadable_video:RuntimeError"},
+                "Подход не засчитан: не удалось прочитать видео.",
+            ),
+            (
+                {"status": "error", "reason": "engine_dependency_or_provider_error"},
+                "Подход не засчитан: возникла ошибка при обработке видео.",
+            ),
+        ]
+        for result, expected in cases:
+            with self.subTest(result=result):
+                mid = self.send(video=True)
+                for _ in range(3 if result["status"] == "error" else 1):
+                    job = self.db.execute(
+                        "SELECT * FROM sets WHERE mid=%s", (mid,)
+                    ).fetchone()
+                    complete(self.db, job, result, -42)
+                payload = self.db.execute(
+                    "SELECT payload FROM outbox WHERE status_for=%s", (mid,)
+                ).fetchone()["payload"]
+                self.assertEqual(json.loads(payload)["text"], expected)
+        for exercise in ("pushup", "squat"):
+            self.assertEqual(progress(self.db, 11, "2026-03-28", exercise)["total"], 0)
+
     def test_deleted_status_replaced_with_result(self):
         mid = self.send(video=True, group=True)
         api = Mock()
@@ -542,7 +601,17 @@ class BotTest(unittest.TestCase):
                 ) as engine,
             ):
                 original, _ = analyze()
-                self.assertEqual(analyze(stable_id="alias")[1]["status"], "duplicate")
+                duplicate, result = analyze(stable_id="alias")
+                self.assertEqual(result["status"], "duplicate")
+                self.send(video=True, stable_id=f"unique-{original}")
+                rows = self.db.execute(
+                    "SELECT payload FROM outbox WHERE status_for=%s OR status_for IS NULL ORDER BY id DESC",
+                    (duplicate,),
+                ).fetchall()
+                self.assertEqual(
+                    [json.loads(row["payload"])["text"] for row in rows[:2]],
+                    ["Этот ролик уже принят. Повторного начисления нет."] * 2,
+                )
                 self.assertEqual(progress(self.db, 11, "2026-03-28")["total"], 20)
                 engine.assert_called_once()
 

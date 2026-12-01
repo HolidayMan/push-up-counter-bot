@@ -440,6 +440,40 @@ def delete_own_set(db, chat_id, user_id, set_id):
         return True
 
 
+def _unresolved_reason(result):
+    reason = result.get("reason")
+    if reason == "mixed_exercises":
+        return "распознавание нашло признаки и отжиманий, и приседаний"
+    if reason == "partial_squat_coverage":
+        return "по видео удалось распознать только часть приседаний"
+
+    visibility = result.get("visibility") or {}
+    if visibility.get("activity_context") == "other_visible_activity" or (
+        (result.get("evidence") or {}).get("timeline", {}).get("activity") == "other"
+    ):
+        return "распознавание определило в кадре другую активность"
+    if result.get("method") == "incomplete_visibility" or (
+        visibility.get("status") == "classified"
+        and visibility.get("coverage") in {"possible_hidden_reps", "indeterminate"}
+    ):
+        return "движение видно недостаточно хорошо для надёжного подсчёта"
+
+    votes = (result.get("quorum") or {}).get("votes") or {}
+    readings = [
+        (label, votes[method])
+        for method, label in (
+            ("pose", "по позе"),
+            ("motion", "по движению"),
+            ("vision", "при проверке кадров"),
+        )
+        if type(votes.get(method)) is int and votes[method] >= 0
+    ]
+    if len({count for _, count in readings}) > 1:
+        counts = ", ".join(f"{label} — {count}" for label, count in readings)
+        return f"способы подсчёта дали разные результаты ({counts})"
+    return "не удалось надёжно распознать упражнение или посчитать повторы"
+
+
 def complete(db, job, result, chat):
     status = result.get("status")
     reps = result.get("count")
@@ -512,15 +546,19 @@ def complete(db, job, result, chat):
                     "INSERT INTO squat_credits (mid,reps,estimated) VALUES(%s,%s,%s)",
                     (job["mid"], reps, status == "estimated"),
                 )
-            exercise_label = "приседаний" if squat_credit else "отжиманий"
-            estimate_label = " приседаний" if squat_credit else ""
-            label = {
-                "counted": f"Засчитано {exercise_label}: {reps}.",
-                "error": "Не удалось обработать видео.",
-                "duplicate": "Этот ролик уже принят. Повторного начисления нет.",
-                "estimated": f"Засчитано{estimate_label} по оценке: {reps}.",
-                "unresolved": "Уверенно посчитать повторы не удалось. В зачёт ничего не добавлено.",
-            }[status]
+            if credited:
+                exercise_label = "приседаний" if squat_credit else "отжиманий"
+                label = f"Засчитано {exercise_label}: {reps}."
+            elif status == "unresolved":
+                label = f"Подход не засчитан: {_unresolved_reason(result)}."
+            elif status == "duplicate":
+                label = "Этот ролик уже принят. Повторного начисления нет."
+            else:
+                reason = result.get("reason")
+                if isinstance(reason, str) and reason.startswith("unreadable_video:"):
+                    label = "Подход не засчитан: не удалось прочитать видео."
+                else:
+                    label = "Подход не засчитан: возникла ошибка при обработке видео."
             if job["origin_kind"] == "forward" and credited:
                 name = db.execute(
                     "SELECT name FROM people WHERE uid=%s", (job["uid"],)
