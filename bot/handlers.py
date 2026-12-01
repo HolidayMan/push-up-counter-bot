@@ -130,7 +130,9 @@ def goal_reply(db, uid, day, args):
     return "\n".join(lines)
 
 
-def handle(db, update, *, group, zone, username, miniapp_url=""):
+def handle(
+    db, update, *, group, zone, username, miniapp_url="", has_main_web_app=False
+):
     callback = update.get("callback_query", {})
     msg = callback.get("message") or update.get("message") or {}
     chat = msg.get("chat", {})
@@ -277,8 +279,14 @@ def handle(db, update, *, group, zone, username, miniapp_url=""):
             requester = f"@{actor['username']}" if actor.get("username") else name
             answer = f"{requester}\n{answer}"
         if miniapp_url:
+            launch_param = "startapp" if has_main_web_app else "start"
             buttons = buttons + [
-                [{"text": "Открыть REPS", "url": f"https://t.me/{username}?start=reps"}]
+                [
+                    {
+                        "text": "Открыть REPS",
+                        "url": f"https://t.me/{username}?{launch_param}=reps",
+                    }
+                ]
             ]
         post(db, cid, answer, buttons=buttons, topic=topic)
         return callback.get("id")

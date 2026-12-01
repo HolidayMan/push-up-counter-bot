@@ -44,6 +44,7 @@ class BotTest(unittest.TestCase):
         origin=None,
         stable_id=None,
         miniapp_url="",
+        has_main_web_app=False,
     ):
         self.mid += 1
         msg = dict(
@@ -65,7 +66,13 @@ class BotTest(unittest.TestCase):
         if origin is not None:
             msg["forward_origin"] = origin
         update = {"update_id": self.mid, "message": msg}
-        args = dict(group=-42, zone=ZONE, username="testbot", miniapp_url=miniapp_url)
+        args = dict(
+            group=-42,
+            zone=ZONE,
+            username="testbot",
+            miniapp_url=miniapp_url,
+            has_main_web_app=has_main_web_app,
+        )
         handle(self.db, update, **args)
         handle(self.db, update, **args)
         return self.mid
@@ -80,13 +87,24 @@ class BotTest(unittest.TestCase):
     def test_miniapp_launches_from_group_and_private_chat(self):
         url = "https://example.test"
         self.send(text="/menu", miniapp_url=url)
+        for command in ("/start", "/help", "/menu"):
+            self.send(text=command, miniapp_url=url, has_main_web_app=True)
         self.send(group=False, text="/start reps", miniapp_url=url)
         rows = self.db.execute("SELECT payload FROM outbox ORDER BY id").fetchall()
-        group, private = [
+        fallback, *groups, private = [
             json.loads(row["payload"])["reply_markup"]["inline_keyboard"]
             for row in rows
         ]
-        self.assertEqual(group[-1][0]["url"], "https://t.me/testbot?start=reps")
+        self.assertEqual(
+            fallback[-1],
+            [{"text": "Открыть REPS", "url": "https://t.me/testbot?start=reps"}],
+        )
+        self.assertEqual(len(groups), 3)
+        for group in groups:
+            self.assertEqual(
+                group[-1],
+                [{"text": "Открыть REPS", "url": "https://t.me/testbot?startapp=reps"}],
+            )
         self.assertEqual(private[0][0]["web_app"]["url"], url)
 
     def test_owner_and_debt_across_dst(self):

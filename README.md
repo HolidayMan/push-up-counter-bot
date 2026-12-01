@@ -23,9 +23,9 @@ Use `/goal squat 100` to change only the squat target. Use `/daily squat` or `/t
 
 ## Telegram Mini App
 
-Open **REPS** in the bot’s private chat menu or use the launch button on a group menu reply. The dashboard, group rankings, set history and personal goals use the same PostgreSQL ledger as the commands. Membership in the configured group is required. Video playback starts on request and streams the selected Telegram file through the bot. Workout media is never archived on the host. The video analysis worker uses temporary storage during recognition.
+Open **REPS** in the bot’s private chat menu or use **Открыть REPS** on a group menu reply to launch the app directly in the group context. The dashboard, group rankings, set history and personal goals use the same PostgreSQL ledger as the commands. Membership in the configured group is required. Video playback starts on request and streams the selected Telegram file through the bot. Workout media is never archived on the host. The video analysis worker uses temporary storage during recognition.
 
-Set `MINIAPP_URL` to the public HTTPS origin and reverse proxy it to the bot's loopback port (`MINIAPP_HOST_PORT`, default 18765). The bot registers the private chat menu when it starts. For local Telegram testing, set a personal HTTPS tunnel as the Mini App URL in `.env.dev`; the generated local environment publishes port 18766. Leave the URL empty to run the polling bot alone. Production uses [reps.let45fc.com](https://reps.let45fc.com).
+Set `MINIAPP_URL` to the public HTTPS origin and reverse proxy it to the bot's loopback port (`MINIAPP_HOST_PORT`, default 18765). Enable the bot’s Main Mini App in BotFather and set it to the same HTTPS URL so group launch links work. The bot checks Main Mini App availability about once a minute and uses the private chat link until Telegram reports it enabled. Run `/menu` again to get the new link. Previously posted buttons keep their original URLs. The bot registers the private chat menu when it starts. For local Telegram testing, set a personal HTTPS tunnel as the Mini App URL in `.env.dev`; the generated local environment publishes port 18766. Leave the URL empty to run the polling bot alone. Production uses [reps.let45fc.com](https://reps.let45fc.com).
 
 ## Counting and storage
 
