@@ -208,6 +208,25 @@ class DashboardTest(unittest.TestCase):
         lifetime = dashboard(self.db, GROUP, user, today, {})
         self.assertEqual(lifetime["ranking"][0]["reps"], 20)
 
+    def test_ranking_includes_goal_only_participants_for_the_effective_period(self):
+        self.db.execute("INSERT INTO people VALUES (3,'Three'),(4,'Four'),(5,'Five')")
+        self.db.execute(
+            """INSERT INTO goals VALUES
+               (1,'2026-03-19',10),(1,'2026-03-31',0),
+               (2,'2026-03-19',10),(2,'2026-03-30',0),
+               (3,'2026-04-01',10),(4,'2026-04-02',10)"""
+        )
+        self.record(7, 5, "2026-03-30", "pushup", 8)
+        today = date(2026, 4, 1)
+        user = {"id": 1, "first_name": "One"}
+        week = dashboard(self.db, GROUP, user, today, {"period": "week"})
+        self.assertEqual(
+            [(row["id"], row["reps"]) for row in week["ranking"]],
+            [(5, 8), (1, 0), (3, 0)],
+        )
+        day = dashboard(self.db, GROUP, user, today, {"period": "day"})
+        self.assertEqual([(row["id"], row["reps"]) for row in day["ranking"]], [(3, 0)])
+
     def test_video_uses_registered_group_submission_and_streams_on_demand(self):
         self.record(7, 2, "2026-03-31", "squat", 13)
         allow_second_chunk = Event()

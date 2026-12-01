@@ -209,12 +209,25 @@ def _history(db, group, uid, start, end, cursor):
 
 def _ranking(db, exercise, start, end):
     rows = db.execute(
-        """SELECT p.uid AS id,p.name,SUM(s.reps) AS reps
-           FROM credited_sets s JOIN people p USING(uid)
-           WHERE s.exercise=%s AND s.day BETWEEN %s AND %s
-           GROUP BY p.uid HAVING SUM(s.reps)>0
-           ORDER BY reps DESC,p.name,p.uid LIMIT 100""",
-        (exercise, start, end),
+        sql.SQL(
+            """WITH starting_goals AS (
+                   SELECT DISTINCT ON (uid) uid,target FROM {goals}
+                   WHERE day<=%s ORDER BY uid,day DESC
+               ), scores AS (
+                   SELECT uid,SUM(reps) AS reps FROM credited_sets
+                   WHERE exercise=%s AND day BETWEEN %s AND %s GROUP BY uid
+               ), participants AS (
+                   SELECT uid FROM scores
+                   UNION
+                   SELECT uid FROM starting_goals WHERE target>0
+                   UNION
+                   SELECT uid FROM {goals} WHERE target>0 AND day>%s AND day<=%s
+               )
+               SELECT p.uid AS id,p.name,COALESCE(s.reps,0) AS reps
+               FROM participants JOIN people p USING(uid) LEFT JOIN scores s USING(uid)
+               ORDER BY reps DESC,p.name,p.uid LIMIT 100"""
+        ).format(goals=sql.Identifier(GOAL_TABLES[exercise])),
+        (start, exercise, start, end, start, end),
     )
     return [dict(row, rank=rank) for rank, row in enumerate(rows, 1)]
 
