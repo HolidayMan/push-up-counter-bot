@@ -170,12 +170,12 @@ REPS SHALL show the viewer's current streak in the header, each ranked member's 
 
 #### Scenario: Protect a missed goal
 
-- **WHEN** a past goal is missed with the weekly rest allowance fully allocated and a freeze available
+- **WHEN** a past goal is missed with no movable rest date or unallocated weekly rest left and a freeze available
 - **THEN** one freeze is consumed and the streak is preserved. A member starts with two freezes and earns one after each ten uninterrupted completed days.
 
 #### Scenario: Protect scheduled days
 
-- **WHEN** a rest day or scheduled training day ends
+- **WHEN** a rest day or unskipped scheduled training day ends
 - **THEN** the streak is protected without spending a freeze.
 
 ### Requirement: Adapt appearance and streak controls to the member

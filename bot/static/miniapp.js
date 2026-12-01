@@ -195,16 +195,22 @@ function trainingSummary(data) {
 }
 function attendanceForm(data) {
   const training = data.training;
-  if (data.end !== data.day || !training || (!training.can_confirm_training && !training.training_attended)) return "";
+  if (data.end !== data.day || data.rest?.is_rest_day || !training ||
+      (!training.can_confirm_training && !training.training_attended && !training.training_skipped)) return "";
   const attended = training.training_attended;
-  return `<form data-settings="training-attendance" class="panel attendance" aria-labelledby="attendance-title">
+  const skipped = training.training_skipped;
+  return `<section class="panel attendance" aria-labelledby="attendance-title">
     <h2 id="attendance-title">Тренировка сегодня</h2>
-    <p class="muted">${attended ? "Тренировка засчитана в дневную цель. Отметку можно снять до конца дня." :
-      "Если вы уже сходили на тренировку, отметьте её, чтобы закрыть дневные цели."}</p>
-    <button class="${attended ? "back" : "action"}" ${state.busy ? "disabled" : ""}>${attended ?
-      "Снять отметку" : "Тренировка состоялась"}</button>
-    ${formStatus("training-attendance")}
-  </form>`;
+    <p class="muted">${skipped ? "Вы пропустили тренировку. Сегодня действует обычная цель по повторениям." :
+      attended ? "Тренировка засчитана в дневную цель." : "Отметьте, состоялась ли тренировка."}</p>
+    <div class="attendance-options">
+      ${skipped ? "" : `<form data-settings="training-attendance">
+        <button class="${attended ? "back" : "action"}">${attended ? "Снять отметку" : "Тренировка состоялась"}</button>
+        ${formStatus("training-attendance")}</form>`}
+      ${attended ? "" : `<form data-settings="training-skip">
+        <button class="back">${skipped ? "Отменить пропуск" : "Пропустить сегодня"}</button>
+        ${formStatus("training-skip")}</form>`}
+    </div></section>`;
 }
 const goalLabels = {
   complete: "★ Цель выполнена", pending: "В процессе", missed: "Цель не выполнена",
@@ -436,9 +442,20 @@ function trainingSettings(data) {
   if (!data.training) return "";
   return `<section class="panel schedule-settings">
     <h2>Дни тренировок</h2>
-    <p class="muted">Отмечайте посещение в статистике в день тренировки. Подтверждённая тренировка закрывает дневные цели. Если пропустили тренировку, действуют обычные цели.</p>
+    <p class="muted">Отмечайте посещение в статистике в день тренировки. Подтверждение закрывает дневные цели. Если выбрать «Пропустить сегодня», цель можно закрыть повторениями до конца дня.</p>
     ${scheduleControls("training", data.training, data.rest)}
   </section>`;
+}
+function restMoveForm(rest) {
+  const sources = rest.movable_days ?? [];
+  const destinations = rest.destination_days ?? [];
+  if (!sources.length || !destinations.length) return "";
+  const options = days => days.map(day => `<option value="${escapeHtml(day)}">${formatDate(day, true)}</option>`).join("");
+  return `<form data-settings="rest-move">
+    <h3>Перенести выходной</h3><p class="muted">Только на этой неделе.</p>
+    <label class="field">С какой даты<select name="from_day">${options(sources)}</select></label>
+    <label class="field">На какую дату<select name="to_day">${options(destinations)}</select></label>
+    <button class="action">Перенести выходной</button>${formStatus("rest-move")}</form>`;
 }
 function restSettings(data) {
   const rest = data.rest;
@@ -451,8 +468,10 @@ function restSettings(data) {
     "Все дни отдыха на эту неделю использованы или запланированы.";
   return `<section class="panel schedule-settings">
     <h2>Дни отдыха</h2>
-    <p class="muted">До двух дней в неделю, с понедельника по воскресенье. При пропуске цели в обычный день бот использует свободный выходной за ту же неделю. Если оба выходных уже заняты, серию защищает доступная заморозка. В день отдыха нет обязательных повторений. Сделанные повторы погашают прежний долг по тому же упражнению.</p>
+    <p class="muted">До двух дней в неделю, с понедельника по воскресенье. Если цель не закрыта, бот перенесёт ближайший оставшийся выходной этой недели на день пропуска. Если переносить нечего, используется свободный выходной. Когда оба уже потрачены, серию защищает доступная заморозка. В день отдыха нет обязательных повторений. Сделанные повторы погашают прежний долг по тому же упражнению.</p>
     ${scheduleControls("rest", rest, data.training, rest.week_limit)}
+    ${rest.week_days?.length ? `<p class="muted">Выходные на этой неделе: ${rest.week_days.map(day => formatDate(day)).join(", ")}.</p>` : ""}
+    ${restMoveForm(rest)}
     <form data-settings="rest-today">
       <div class="row"><strong>Отдых сегодня</strong><small>Свободно на этой неделе: ${remaining} из ${rest.week_limit}</small></div>
       <p class="muted">${today}</p>
@@ -833,6 +852,14 @@ function settingsChange(form) {
     return { resource, payload: { weekdays }, saved: "Расписание сохранено.",
       unchanged: weekdays.join(",") === state.dashboard[resource].weekdays.join(",") && "Расписание без изменений." };
   }
+  if (name === "rest-move") {
+    return { resource, payload: { from_day: form.elements.from_day.value, to_day: form.elements.to_day.value },
+      saved: "Выходной перенесён на " + formatDate(form.elements.to_day.value) + "." };
+  }
+  if (name === "training-skip") {
+    const skipped = !state.dashboard.training.training_skipped;
+    return { resource, payload: { skipped }, saved: skipped ? "Пропуск отмечен." : "Пропуск отменён." };
+  }
   if (name === "training-attendance") {
     const attended = !state.dashboard.training.training_attended;
     return { resource, payload: { attended }, saved: attended ? "Тренировка подтверждена." : "Отметка снята." };
@@ -855,7 +882,7 @@ document.addEventListener("submit", async (event) => {
   state.status = "";
   state.statusForm = name;
   status.textContent = "Сохраняем…";
-  const controls = [...view.querySelectorAll("form :is(button,input):enabled")];
+  const controls = [...view.querySelectorAll("form :is(button,input,select):enabled")];
   controls.forEach((control) => { control.disabled = true; });
   try {
     await api("/api/" + resource, {

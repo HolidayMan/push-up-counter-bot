@@ -7,11 +7,13 @@ from psycopg.conninfo import make_conninfo
 
 from bot.ledger import (
     RestQuotaError,
+    RestTrainingConflictError,
     connect,
     grant_automatic_rest,
     group_progress,
     initialize,
     progress,
+    reschedule_rest,
     rest_state,
     set_goal,
     set_rest_today,
@@ -75,10 +77,10 @@ class RestLedgerTest(unittest.TestCase):
         self.db.execute("INSERT INTO training_schedules VALUES (1,'2026-03-23','{1}')")
         self.credit(1, "2026-03-23", 20)
         self.assertEqual(grant_automatic_rest(self.db, "2026-03-23"), 0)
-        self.assertEqual(grant_automatic_rest(self.db, "2026-03-27"), 1)
+        self.assertEqual(grant_automatic_rest(self.db, "2026-03-27"), 2)
         self.assertEqual(
             self.db.execute("SELECT day FROM rest_days").fetchall(),
-            [{"day": "2026-03-23"}],
+            [{"day": "2026-03-23"}, {"day": "2026-03-25"}],
         )
         self.assertEqual(progress(self.db, 1, "2026-03-23")["target"], 0)
         self.assertEqual(progress(self.db, 1, "2026-03-23", "squat")["target"], 0)
@@ -110,6 +112,83 @@ class RestLedgerTest(unittest.TestCase):
         grant_automatic_rest(self.db, "2026-03-23")
         self.assertEqual(grant_automatic_rest(self.db, "2026-03-30"), 0)
         self.assertEqual(self.db.execute("SELECT day FROM rest_days").fetchall(), [])
+
+    def test_move_rest_preserves_template_and_restores_source_obligation(self):
+        set_goal(self.db, 1, "2026-03-23", 10)
+        self.db.execute("INSERT INTO rest_schedules VALUES (1,'2026-03-23','{3,6}')")
+        moved = reschedule_rest(self.db, 1, "2026-03-24", "2026-03-26", "2026-03-24")
+        self.assertEqual(moved["movable_days"], ["2026-03-24", "2026-03-29"])
+        self.assertNotIn("2026-03-24", moved["destination_days"])
+        self.assertIn("2026-03-26", moved["destination_days"])
+        self.assertEqual(
+            reschedule_rest(self.db, 1, "2026-03-24", "2026-03-26", "2026-03-24"), moved
+        )
+        self.assertEqual(progress(self.db, 1, "2026-03-26")["target"], 10)
+        self.assertEqual(progress(self.db, 1, "2026-03-24")["target"], 0)
+        self.assertEqual(
+            rest_state(self.db, 1, "2026-04-02")["week_days"],
+            ["2026-04-02", "2026-04-05"],
+        )
+        restored = reschedule_rest(self.db, 1, "2026-03-24", "2026-03-24", "2026-03-26")
+        self.assertEqual(restored["week_days"], ["2026-03-26", "2026-03-29"])
+        self.assertEqual(progress(self.db, 1, "2026-03-26")["target"], 0)
+        self.assertEqual(progress(self.db, 1, "2026-03-24")["target"], 10)
+        for source, target in [
+            ("2026-03-23", "2026-03-25"),
+            ("2026-03-26", "2026-03-30"),
+        ]:
+            with self.assertRaises(ValueError):
+                reschedule_rest(self.db, 1, "2026-03-24", source, target)
+
+    def test_automatic_rest_uses_nearest_future_reservation_first(self):
+        set_goal(self.db, 1, "2026-03-23", 10)
+        self.db.execute("INSERT INTO rest_schedules VALUES (1,'2026-03-23','{3,6}')")
+        grant_automatic_rest(self.db, "2026-03-23")
+        self.assertEqual(grant_automatic_rest(self.db, "2026-03-24"), 1)
+        self.assertEqual(
+            rest_state(self.db, 1, "2026-03-24")["week_days"],
+            ["2026-03-23", "2026-03-29"],
+        )
+        self.assertEqual(progress(self.db, 1, "2026-03-26")["target"], 10)
+        self.assertEqual(grant_automatic_rest(self.db, "2026-03-25"), 1)
+        self.assertEqual(
+            rest_state(self.db, 1, "2026-03-25")["week_days"],
+            ["2026-03-23", "2026-03-24"],
+        )
+        self.assertEqual(grant_automatic_rest(self.db, "2026-03-27"), 0)
+        self.assertEqual(rest_state(self.db, 1, "2026-03-27")["week_used"], 2)
+
+    def test_automatic_unused_allowance_can_restore_an_excluded_day(self):
+        set_goal(self.db, 1, "2026-03-23", 10)
+        self.db.execute("INSERT INTO rest_schedules VALUES (1,'2026-03-23','{5}')")
+        reschedule_rest(self.db, 1, "2026-03-27", "2026-03-28", "2026-03-27")
+        grant_automatic_rest(self.db, "2026-03-28")
+        self.assertEqual(grant_automatic_rest(self.db, "2026-03-29"), 1)
+        self.assertEqual(progress(self.db, 1, "2026-03-28")["target"], 0)
+        self.assertEqual(rest_state(self.db, 1, "2026-03-29")["week_used"], 2)
+
+    def test_concurrent_moves_use_source_only_once_and_reject_attendance(self):
+        self.db.execute("INSERT INTO rest_schedules VALUES (1,'2026-03-23','{6}')")
+        self.db.execute("INSERT INTO training_attendance VALUES (1,'2026-03-24')")
+        with self.assertRaises(RestTrainingConflictError):
+            reschedule_rest(self.db, 1, "2026-03-23", "2026-03-29", "2026-03-24")
+
+        def move(target):
+            with connect(self.dsn) as db:
+                try:
+                    reschedule_rest(db, 1, "2026-03-23", "2026-03-29", target)
+                    return True
+                except ValueError:
+                    return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(move, "2026-03-25")
+            second = pool.submit(move, "2026-03-26")
+            self.assertEqual({first.result(), second.result()}, {True, False})
+        state = rest_state(self.db, 1, "2026-03-23")
+        self.assertEqual(state["week_used"], 1)
+        self.assertNotIn("2026-03-29", state["week_days"])
+        self.assertNotIn("2026-03-24", state["destination_days"])
 
     def test_scheduled_days_and_today_share_quota_without_double_counting(self):
         tuesday = "2026-03-24"

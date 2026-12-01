@@ -182,3 +182,8 @@ a.action{display:inline-block;text-decoration:none}
   .cal-day.missed{color:#cfbfba;background:#3a3331}
   button:focus-visible,input:focus-visible,a:focus-visible{outline-color:#cee998}
 }
+
+.attendance-options{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start}
+.attendance-options .back{margin-top:8px}
+.field select{width:100%;min-height:44px;font:inherit;color:inherit;background:#fafbf6;border:1px solid #abb19f;border-radius:10px;padding:8px}
+@media(prefers-color-scheme:dark){.field select{background:#394335;border-color:#57644f}}
