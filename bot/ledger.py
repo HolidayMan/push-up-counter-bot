@@ -408,13 +408,36 @@ def reserve_bytes(db, job, digest):
     """Claim the downloaded bytes before inference, including after a worker restart."""
     try:
         with db.transaction():
-            db.execute(
+            saved = db.execute(
                 "UPDATE sets SET sha256=%s WHERE mid=%s AND status='queued'",
                 (digest, job["mid"]),
             )
+            if not saved.rowcount:
+                return {"status": "cancelled"}
     except psycopg.errors.UniqueViolation:
         return {"status": "duplicate"}
     return None
+
+
+def delete_own_set(db, chat_id, user_id, set_id):
+    """Remove an owner's submission while retaining update replay protection."""
+    with db.transaction():
+        owned = db.execute(
+            "SELECT mid FROM sets WHERE mid=%s AND uid=%s FOR UPDATE",
+            (set_id, user_id),
+        ).fetchone()
+        if not owned:
+            return False
+        # Serialize with completion before removing its credits and pending reply.
+        # Workers only update queued rows, so a deleted job cannot be resurrected.
+        db.execute(
+            "INSERT INTO seen(key) VALUES(%s) ON CONFLICT DO NOTHING",
+            (f"m:{chat_id}:{set_id}",),
+        )
+        db.execute("DELETE FROM outbox WHERE status_for=%s", (set_id,))
+        db.execute("DELETE FROM squat_credits WHERE mid=%s", (set_id,))
+        db.execute("DELETE FROM sets WHERE mid=%s", (set_id,))
+        return True
 
 
 def complete(db, job, result, chat):

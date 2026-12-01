@@ -12,7 +12,7 @@ from psycopg.conninfo import make_conninfo
 
 from bot.__main__ import analyze_job, deliver
 from bot.handlers import handle
-from bot.ledger import complete, connect, initialize, progress
+from bot.ledger import complete, connect, delete_own_set, initialize, progress
 from bot.telegram import TelegramError
 
 ZONE = ZoneInfo("Europe/Warsaw")
@@ -521,8 +521,8 @@ class BotTest(unittest.TestCase):
             path = self.dsn
             self.send(text="/start")
 
-            def analyze(origin=None):
-                mid = self.send(video=True, origin=origin)
+            def analyze(origin=None, stable_id=None):
+                mid = self.send(video=True, origin=origin, stable_id=stable_id)
                 job = self.db.execute(
                     "SELECT * FROM sets WHERE mid=%s", (mid,)
                 ).fetchone()
@@ -541,10 +541,29 @@ class BotTest(unittest.TestCase):
                     return_value={"status": "counted", "count": 20},
                 ) as engine,
             ):
-                analyze()
-                self.assertEqual(analyze()[1]["status"], "duplicate")
+                original, _ = analyze()
+                self.assertEqual(analyze(stable_id="alias")[1]["status"], "duplicate")
                 self.assertEqual(progress(self.db, 11, "2026-03-28")["total"], 20)
                 engine.assert_called_once()
+
+                self.assertTrue(delete_own_set(self.db, -42, 11, original))
+                author = {
+                    "type": "user",
+                    "date": 1774650000,
+                    "sender_user": {"id": 12, "first_name": "Athlete"},
+                }
+                mid, result = analyze(origin=author, stable_id="alias")
+                self.assertEqual(result["count"], 20)
+                self.send(video=True, origin=author, stable_id="alias")
+                self.assertEqual(engine.call_count, 2)
+                self.assertEqual(progress(self.db, 11, "2026-03-28")["total"], 0)
+                self.assertEqual(progress(self.db, 12, "2026-03-28")["total"], 20)
+                self.assertEqual(
+                    self.db.execute(
+                        "SELECT mid FROM sets WHERE status='counted'"
+                    ).fetchall(),
+                    [{"mid": mid}],
+                )
 
     def test_unrelated_chats_and_callbacks(self):
         self.send(text="/start")

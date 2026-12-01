@@ -82,6 +82,7 @@ class PagesFrontendTest(unittest.TestCase):
         for path, method in (
             ("/api/dashboard?period=week", "GET"),
             ("/api/goals", "POST"),
+            ("/api/sets/42/delete", "POST"),
             ("/api/video/42", "GET"),
         ):
             with self.subTest(path=path):
@@ -210,6 +211,53 @@ class AuthenticationTest(unittest.TestCase):
             "GET", "/api/video/42", headers={"Authorization": "tma " + init_data()}
         )
         self.assertEqual(conn.getresponse().status, 403)
+
+
+class DeleteSetRequestTest(unittest.TestCase):
+    def test_owner_identity_and_telegram_cleanup_result(self):
+        from unittest.mock import Mock
+
+        db = Mock()
+        db.execute.return_value.fetchone.return_value = {"status_message_id": 84}
+        api = FakeTelegram()
+        original_call = api.call
+        deleted_messages = []
+
+        def call(method, **params):
+            if method == "deleteMessage":
+                deleted_messages.append(params["message_id"])
+                if params["message_id"] == 84:
+                    raise TelegramError(400)
+                return True
+            return original_call(method, **params)
+
+        api.call = call
+        server = start_web(
+            api, GROUP, ZoneInfo("UTC"), port=0, host="127.0.0.1", connect_db=lambda: db
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        self.addCleanup(conn.close)
+        headers = {
+            "Authorization": "tma " + init_data(),
+            "Content-Type": "application/json",
+        }
+        with patch("bot.web.delete_own_set", return_value=True) as delete:
+            conn.request("POST", "/api/sets/42/delete", "{}", headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(
+                json.load(response), {"deleted": True, "telegram_deleted": True}
+            )
+            delete.assert_called_once_with(db, GROUP, 1, 42)
+        self.assertEqual(deleted_messages, [42, 84])
+        with patch("bot.web.delete_own_set", return_value=False):
+            conn.request("POST", "/api/sets/43/delete", "{}", headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 404)
+            response.read()
+        self.assertEqual(deleted_messages, [42, 84])
 
 
 @unittest.skipUnless(os.getenv("TEST_DATABASE_URL"), "requires disposable PostgreSQL")
@@ -401,6 +449,65 @@ class DashboardTest(unittest.TestCase):
         )
         self.assertEqual(
             self.db.execute("SELECT uid FROM rest_days").fetchall(), [{"uid": 1}]
+        )
+
+    def test_delete_only_own_set_and_reports_telegram_removal(self):
+        self.record(71, 1, "2026-03-30", "pushup", 12)
+        self.record(72, 2, "2026-03-30", "squat", 13)
+        api = FakeTelegram()
+        original_call = api.call
+        deletions = []
+
+        def call(method, **params):
+            if method == "deleteMessage":
+                deletions.append(params)
+                raise TelegramError(400)
+            return original_call(method, **params)
+
+        api.call = call
+        server = start_web(
+            api,
+            GROUP,
+            ZoneInfo("UTC"),
+            port=0,
+            host="127.0.0.1",
+            connect_db=lambda: connect(self.dsn),
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        self.addCleanup(conn.close)
+        headers = {
+            "Authorization": "tma " + init_data(),
+            "Content-Type": "application/json",
+        }
+
+        def request(path, payload, expected):
+            conn.request("POST", path, json.dumps(payload), headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, expected)
+            return json.load(response)
+
+        api.response = {"status": "left", "user": {"id": 1}}
+        request("/api/sets/71/delete", {}, 403)
+        api.response = {"status": "member", "user": {"id": 1}}
+        request("/api/sets/71/delete", {"uid": 2}, 400)
+        request("/api/sets/71/delete?uid=1", {}, 400)
+        request("/api/sets/72/delete", {}, 404)
+        self.assertEqual(deletions, [])
+        self.assertEqual(
+            request("/api/sets/71/delete", {}, 200),
+            {"deleted": True, "telegram_deleted": False},
+        )
+        self.assertEqual(deletions, [{"chat_id": GROUP, "message_id": 71}])
+        request("/api/sets/71/delete", {}, 404)
+        self.assertEqual(len(deletions), 1)
+        board = dashboard(self.db, GROUP, {"id": 1}, date(2026, 4, 1), {})
+        self.assertEqual(board["history"], [])
+        self.assertEqual(board["exercises"]["pushup"]["total"], 0)
+        self.assertEqual(
+            self.db.execute("SELECT mid FROM sets WHERE uid=2").fetchall(),
+            [{"mid": 72}],
         )
 
     def test_training_attendance_fulfills_targets_without_creating_reps(self):

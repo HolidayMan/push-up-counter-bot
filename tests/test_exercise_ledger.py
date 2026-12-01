@@ -6,7 +6,16 @@ from concurrent.futures import ThreadPoolExecutor
 
 from psycopg.conninfo import make_conninfo
 
-from bot.ledger import complete, connect, initialize, progress, ranking, set_goal
+from bot.ledger import (
+    complete,
+    connect,
+    delete_own_set,
+    initialize,
+    progress,
+    ranking,
+    reserve_bytes,
+    set_goal,
+)
 
 
 class ExerciseLedgerTest(unittest.TestCase):
@@ -30,6 +39,88 @@ class ExerciseLedgerTest(unittest.TestCase):
                VALUES (%s,%s,%s,%s,0,0,%s,'direct') RETURNING *""",
             (mid, uid, day, str(mid), uid),
         ).fetchone()
+
+    def test_delete_own_set_removes_both_exercise_credits_and_keeps_replay_guard(self):
+        day = "2026-03-28"
+        for mid, exercise in ((1, "pushup"), (2, "squat")):
+            job = self.queue(mid, 1, day)
+            complete(
+                self.db,
+                job,
+                {"status": "counted", "exercise": exercise, "count": 12},
+                -42,
+            )
+            self.assertFalse(delete_own_set(self.db, -42, 2, mid))
+            self.assertEqual(progress(self.db, 1, day, exercise)["total"], 12)
+            self.assertTrue(delete_own_set(self.db, -42, 1, mid))
+            self.assertFalse(delete_own_set(self.db, -42, 1, mid))
+            self.assertEqual(progress(self.db, 1, day, exercise)["total"], 0)
+            self.assertIsNotNone(
+                self.db.execute(
+                    "SELECT key FROM seen WHERE key=%s", (f"m:-42:{mid}",)
+                ).fetchone()
+            )
+        self.assertEqual(self.db.execute("SELECT * FROM outbox").fetchall(), [])
+        self.assertEqual(self.db.execute("SELECT * FROM squat_credits").fetchall(), [])
+
+    def test_delete_pending_set_cancels_worker_and_releases_media_guards(self):
+        day = "2026-03-28"
+        job = self.queue(1, 1, day)
+        self.db.execute("UPDATE sets SET file_unique_id='media' WHERE mid=1")
+        self.assertIsNone(reserve_bytes(self.db, job, "digest"))
+        self.assertTrue(delete_own_set(self.db, -42, 1, 1))
+        self.assertEqual(reserve_bytes(self.db, job, "digest"), {"status": "cancelled"})
+        for attempts in (0, 2):
+            for result in (
+                {"status": "error"},
+                {"status": "counted", "exercise": "pushup", "count": 10},
+                {"status": "estimated", "exercise": "squat", "estimate": 15},
+            ):
+                complete(self.db, dict(job, attempts=attempts), result, -42)
+        self.assertEqual(self.db.execute("SELECT * FROM sets").fetchall(), [])
+        self.assertEqual(self.db.execute("SELECT * FROM outbox").fetchall(), [])
+        replacement = self.queue(2, 2, day)
+        self.db.execute("UPDATE sets SET file_unique_id='media' WHERE mid=2")
+        self.assertIsNone(reserve_bytes(self.db, replacement, "digest"))
+        complete(self.db, replacement, {"status": "counted", "count": 10}, -42)
+        self.assertEqual(progress(self.db, 2, day)["total"], 10)
+
+    def test_delete_rolls_back_all_changes_on_failure(self):
+        job = self.queue(1, 1, "2026-03-28")
+        complete(
+            self.db, job, {"status": "counted", "exercise": "squat", "count": 8}, -42
+        )
+        with self.assertRaises(RuntimeError):
+            with self.db.transaction():
+                self.assertTrue(delete_own_set(self.db, -42, 1, 1))
+                raise RuntimeError("rollback")
+        self.assertEqual(progress(self.db, 1, "2026-03-28", "squat")["total"], 8)
+        self.assertEqual(
+            self.db.execute("SELECT count(*) AS n FROM outbox").fetchone()["n"], 1
+        )
+        self.assertEqual(self.db.execute("SELECT * FROM seen").fetchall(), [])
+
+    def test_delete_serializes_with_inflight_completion(self):
+        job = self.queue(1, 1, "2026-03-28")
+
+        def delete():
+            with connect(self.dsn) as db:
+                return delete_own_set(db, -42, 1, 1)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with self.db.transaction():
+                self.db.execute("SELECT mid FROM sets WHERE mid=1 FOR UPDATE")
+                deletion = pool.submit(delete)
+                complete(
+                    self.db,
+                    job,
+                    {"status": "counted", "exercise": "squat", "count": 8},
+                    -42,
+                )
+            self.assertTrue(deletion.result(timeout=5))
+        self.assertEqual(self.db.execute("SELECT * FROM sets").fetchall(), [])
+        self.assertEqual(self.db.execute("SELECT * FROM squat_credits").fetchall(), [])
+        self.assertEqual(self.db.execute("SELECT * FROM outbox").fetchall(), [])
 
     def test_goal_replacement_preserves_debt_by_exercise(self):
         first = "2026-03-28"

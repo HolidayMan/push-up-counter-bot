@@ -221,7 +221,7 @@ def handle(
             unique = video.get("file_unique_id")
             previous = db.execute(
                 """SELECT status FROM sets WHERE
-                (file_unique_id=%s OR file_id=%s) AND status <> 'error' LIMIT 1""",
+                (file_unique_id=%s OR file_id=%s) AND status NOT IN ('error','duplicate') LIMIT 1""",
                 (unique, video["file_id"]),
             ).fetchone()
             if previous:
