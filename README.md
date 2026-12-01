@@ -14,7 +14,8 @@ A Telegram group bot that counts push-ups in video notes and regular videos. The
 | `/start`, `/help`, `/menu` | Show controls and usage. |
 | `/goal 100` | Set a personal daily target. The first target starts today. Changes start tomorrow. |
 | `/me` | Show today's confirmed reps, remaining goal, overdue reps and lifetime total. |
-| `/top` | Rank participants by lifetime confirmed reps and show today's progress toward each active goal. |
+| `/top` | Rank participants by lifetime confirmed reps and show today's remaining reps and overdue reps separately. |
+| `/daily` | Rank participants by today's confirmed reps and show reps remaining toward the current daily goal. |
 
 ## Counting and storage
 
