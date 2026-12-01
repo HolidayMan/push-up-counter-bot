@@ -3,7 +3,15 @@
 import time
 from datetime import datetime
 
-from .ledger import group_progress, post, progress, ranking, remember, set_goal
+from .ledger import (
+    group_progress,
+    post,
+    progress,
+    ranking,
+    reconcile_completed_rest,
+    remember,
+    set_goal,
+)
 
 EXERCISES = {"pushup": "Отжимания", "squat": "Приседания"}
 MENU = [
@@ -152,6 +160,7 @@ def goal_reply(db, uid, day, args):
             lines.append(f"{label} · Дневная цель — {target}. Действует с {effective}.")
         else:
             lines.append(f"{label} · Дневная цель отключена с {effective}.")
+    reconcile_completed_rest(db, uid, day)
     return "\n".join(lines)
 
 

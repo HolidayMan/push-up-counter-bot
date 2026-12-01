@@ -1,7 +1,9 @@
-# mini-app Specification
+# REPS Mini App
 
 ## Purpose
-TBD - created by archiving change telegram-mini-app. Update Purpose after archive.
+
+Give verified Telegram group members access to their exercise diary, personal goals, rest and training schedules, Daily streak calendar and group rankings.
+
 ## Requirements
 ### Requirement: View the group diary and manage personal goals
 
@@ -128,7 +130,7 @@ The Mini App SHALL offer a combined group ranking with separate totals for push-
 
 ### Requirement: Show completed and remaining repetitions on the statistics card
 
-The Mini App SHALL show the actual repetitions credited for the selected period as the prominent number. For a period with a target, it SHALL show the repetitions remaining toward the selected period's targets beside the completion percentage. Fulfillment SHALL follow each exercise's existing target rules.
+For a selected day or week with targets, the statistics card SHALL sum repetitions toward each exercise’s daily target, capped separately per exercise and day. Below the progress bar it SHALL show the percentage fulfilled and repetitions remaining, counting confirmed attendance toward fulfillment. A completed day SHALL instead show a congratulations message and the actual repetitions on exercises with active targets alongside the target. For a period without targets, the card SHALL show actual repetitions across exercises. Individual exercise cards SHALL show uncapped credited totals.
 
 #### Scenario: An exercise target is partially complete
 
@@ -138,7 +140,7 @@ The Mini App SHALL show the actual repetitions credited for the selected period 
 #### Scenario: A workout fulfills the target
 
 - **WHEN** a member confirms a scheduled training session that satisfies the selected day's remaining targets
-- **THEN** the card shows zero remaining and keeps the actual credited repetitions as the prominent count.
+- **THEN** the card celebrates completion and shows actual repetitions on targeted exercises alongside the target. Attendance adds no repetitions.
 
 ### Requirement: Track consecutive completed daily goals
 
@@ -156,12 +158,12 @@ The Mini App SHALL show progress toward active exercise goals, indicate daily co
 
 #### Scenario: Miss an active goal
 
-- **WHEN** a past goal day ends with an unmet exercise target
+- **WHEN** an ordinary goal day ends below target after the member has exhausted available weekly rest and freezes
 - **THEN** its history entry shows a missed goal and the streak resets.
 
 ### Requirement: Inspect the Daily streak calendar and freeze balance
 
-REPS SHALL show the viewer's current streak in the header, each ranked member's streak in the group, and a monthly calendar with the viewer's remaining freezes.
+For a member with a current positive goal, REPS SHALL show the Daily streak beside the header logo and in that member’s group ranking row. The header control SHALL open the monthly calendar with the viewer’s freeze balance.
 
 #### Scenario: Open the header star
 
@@ -176,7 +178,12 @@ REPS SHALL show the viewer's current streak in the header, each ranked member's 
 #### Scenario: Protect scheduled days
 
 - **WHEN** a rest day or unskipped scheduled training day ends
-- **THEN** the streak is protected without spending a freeze.
+- **THEN** an uncompleted protected day preserves the streak length and freeze balance. It interrupts the sequence of ten completed days used to earn a freeze.
+
+#### Scenario: An ordinary goal day is still in progress
+
+- **WHEN** today's goal is partially complete
+- **THEN** the header star reflects the fraction completed and the freeze balance is unchanged.
 
 ### Requirement: Adapt appearance and streak controls to the member
 
@@ -191,6 +198,11 @@ The Mini App SHALL follow the device color scheme and expose streaks only for pa
 
 - **WHEN** a member with an active target has a rest day
 - **THEN** the streak calendar remains available.
+
+#### Scenario: Identify the signed-in member
+
+- **WHEN** Telegram supplies a profile photo for the viewer
+- **THEN** the header displays it and falls back to initials if the photo is missing or fails to load.
 
 #### Scenario: Change device appearance
 
