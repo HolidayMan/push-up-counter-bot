@@ -21,6 +21,12 @@ A Telegram group bot that counts push-ups and squats in video notes and regular 
 
 Use `/goal squat 100` to change only the squat target. Use `/daily squat` or `/top squat` for squat rankings. The exercise buttons switch tables.
 
+## Telegram Mini App
+
+Open **REPS** in the bot’s private chat menu or use the launch button on a group menu reply. The dashboard, group rankings, set history and personal goals use the same PostgreSQL ledger as the commands. Membership in the configured group is required. Video playback starts on request and streams the selected Telegram file through the bot. Workout media is never archived on the host. The video analysis worker uses temporary storage during recognition.
+
+Set `MINIAPP_URL` to the public HTTPS origin and reverse proxy it to the bot's loopback port (`MINIAPP_HOST_PORT`, default 18765). The bot registers the private chat menu when it starts. For local Telegram testing, set a personal HTTPS tunnel as the Mini App URL in `.env.dev`; the generated local environment publishes port 18766. Leave the URL empty to run the polling bot alone. Production uses [reps.let45fc.com](https://reps.let45fc.com).
+
 ## Counting and storage
 
 A direct video is credited to its sender. A forwarded video is credited to the original Telegram user on the date of the original message. Forwards with a hidden user or a channel as the source receive no credit. Identical Telegram media IDs and identical video bytes are recognized as duplicates. Edited or re-encoded copies can evade those checks.

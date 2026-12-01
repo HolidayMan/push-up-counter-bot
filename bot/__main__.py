@@ -107,10 +107,30 @@ def serve(api, db, group, zone, backend):
     logging.info(
         "Connected as @%s for group polling with the %s engine", username, backend
     )
+    miniapp_url = os.getenv("MINIAPP_URL", "").strip()
+    if miniapp_url:
+        from .web import start_web
+
+        start_web(api, group, zone, port=18765)
+    next_web_menu_attempt = 0
     next_menu_attempt = 0
     future = job = None
     with ThreadPoolExecutor(max_workers=1) as pool:
         while True:
+            if miniapp_url and time.time() >= next_web_menu_attempt:
+                try:
+                    api.call(
+                        "setChatMenuButton",
+                        menu_button={
+                            "type": "web_app",
+                            "text": "REPS",
+                            "web_app": {"url": miniapp_url},
+                        },
+                    )
+                    next_web_menu_attempt = float("inf")
+                except TelegramError as exc:
+                    next_web_menu_attempt = time.time() + max(60, exc.delay)
+                    logging.warning("Mini App menu unavailable: status %s", exc.status)
             if not meta(db, "commands_v3") and time.time() >= next_menu_attempt:
                 commands = [
                     {"command": name, "description": description}
@@ -185,6 +205,7 @@ def serve(api, db, group, zone, backend):
                         group=group,
                         zone=zone,
                         username=username,
+                        miniapp_url=miniapp_url,
                     )
                     if cb:
                         try:

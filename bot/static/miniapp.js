@@ -1,0 +1,473 @@
+"use strict";
+
+const exercises = { pushup: "Отжимания", squat: "Приседания" };
+const tabs = [
+  ["stats", "Статистика", "chart"],
+  ["group", "Группа", "group"],
+  ["goals", "Цели", "goal"],
+];
+const paths = {
+  chart: '<path d="M4 19V5m0 14h16M8 15v-4m5 4V6m5 9v-6"/>',
+  group: '<circle cx="9" cy="8" r="3"/><path d="M3 19v-2a6 6 0 0 1 12 0v2m1-14a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 5"/>',
+  goal: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+  debt: '<path d="M3 10a9 9 0 1 1 1 7M3 4v6h6m3-4v6l4 2"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  open: '<path d="M6 18 18 6M8 6h10v10"/>',
+};
+const telegram = window.Telegram?.WebApp;
+const view = document.querySelector("#view");
+const avatar = document.querySelector("#avatar");
+const nav = document.querySelector("nav");
+const state = {
+  tab: "stats",
+  periods: { stats: "day", group: "day" },
+  dates: { stats: null, group: null },
+  exercise: "pushup",
+  route: [],
+  dashboard: null,
+  error: "",
+  status: "",
+  busy: false,
+};
+let activeLoad;
+let historyLoad;
+let rankingDashboard;
+let videoLoad;
+let videoObjectUrl;
+
+const shortDate = new Intl.DateTimeFormat("ru-RU", {
+  timeZone: "UTC", day: "numeric", month: "short",
+});
+const fullDate = new Intl.DateTimeFormat("ru-RU", {
+  timeZone: "UTC", weekday: "long", day: "numeric", month: "long", year: "numeric",
+});
+function formatDate(day, full = false) {
+  const value = new Date(day + "T00:00:00Z");
+  const formatted = (full ? fullDate : shortDate).format(value);
+  return formatted[0].toLocaleUpperCase("ru") + formatted.slice(1);
+}
+function dateOffset(day, offset) {
+  const value = new Date(day + "T00:00:00Z");
+  value.setUTCDate(value.getUTCDate() + offset);
+  return value.toISOString().slice(0, 10);
+}
+function escapeHtml(value) {
+  const characters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  return String(value ?? "").replace(/[&<>"']/g, (character) => characters[character]);
+}
+function icon(name) {
+  return `<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name]}</svg>`;
+}
+
+async function api(path, options = {}) {
+  let response;
+  try {
+    response = await fetch(path, {
+      ...options,
+      headers: { ...options.headers, Authorization: "tma " + telegram.initData },
+      cache: "no-store",
+    });
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw new Error("Не удалось подключиться. Попробуйте ещё раз.");
+  }
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new Error("Откройте REPS из группы или меню бота в Telegram.");
+    }
+    throw new Error("Не удалось получить данные. Попробуйте ещё раз.");
+  }
+  return response;
+}
+function dashboardPath(member, before) {
+  const period = state.periods[state.tab] ?? "day";
+  const date = state.dates[state.tab];
+  const query = new URLSearchParams({ exercise: state.exercise, period });
+  if (date && period !== "all") query.set("date", date);
+  if (member) query.set("member", member);
+  if (before) query.set("history_before", before);
+  return "/api/dashboard?" + query;
+}
+async function load(member = state.route[0]?.member) {
+  historyLoad?.abort();
+  activeLoad?.abort();
+  const controller = new AbortController();
+  activeLoad = controller;
+  state.dashboard = null;
+  state.error = "";
+  render();
+  try {
+    const response = await api(dashboardPath(member), { signal: controller.signal });
+    const data = await response.json();
+    if (activeLoad !== controller) return;
+    state.dashboard = data;
+  } catch (error) {
+    if (activeLoad !== controller) return;
+    state.error = error.message || "Не удалось загрузить статистику.";
+  }
+  render();
+}
+
+function periodControls(data, isGroup = false) {
+  const period = state.periods[state.tab];
+  const choices = [["day", "День"], ["week", "Неделя"]];
+  if (isGroup) choices.push(["all", "Всё время"]);
+  const { start, end, day, first_day: first } = data;
+  const label = start && start !== end ? formatDate(start) + " — " + formatDate(end) : formatDate(end, true);
+  return `<div class="switch" aria-label="Период">${choices.map(([value, name]) =>
+    `<button data-period="${value}" aria-pressed="${period === value}">${name}</button>`).join("")}</div>
+    <div class="date"><strong>${period === "all" && !start ? "За всё время" : label}</strong>
+      ${period === "all" ? "" : `<div class="arrows">
+        <button data-move="-1" aria-label="Предыдущий период" ${!first || start <= first ? "disabled" : ""}>‹</button>
+        <button data-move="1" aria-label="Следующий период" ${end >= day ? "disabled" : ""}>›</button>
+      </div>`}</div>`;
+}
+function meter(value, target) {
+  const ratio = target ? Math.max(0, Math.min(100, Math.round(100 * value / target))) : 0;
+  return `<span class="meter" role="progressbar" aria-label="Выполнение цели"
+    aria-valuemin="0" aria-valuemax="100" aria-valuenow="${ratio}"><b style="width:${ratio}%"></b></span>`;
+}
+function debtCard(data) {
+  const total = Object.values(data.exercises).reduce((sum, exercise) => sum + exercise.debt, 0);
+  return `<details class="panel balance"><summary>${icon("debt")}
+    <span>Общий долг<small>На сегодня, ${formatDate(data.day)}</small></span><strong>${total}</strong>${icon("down")}
+    </summary><p class="muted">Долг за завершённые дни. Сверх дневной цели повторы погашают долг по тому же упражнению.</p>
+    ${Object.entries(exercises).map(([key, name]) => `<div class="line"><span>${name}</span><b>${data.exercises[key].debt}</b></div>`).join("")}</details>`;
+}
+function dashboard(data) {
+  const active = Object.entries(exercises).filter(([key]) => {
+    const exercise = data.exercises[key];
+    return exercise.period_done > 0 || exercise.period_target > 0 || data.history.some((set) => set.exercise === key);
+  });
+  const amounts = Object.values(data.exercises);
+  const target = amounts.reduce((sum, exercise) => sum + exercise.period_target, 0);
+  const done = amounts.reduce((sum, exercise) => sum + exercise.period_done, 0);
+  const fulfilled = amounts.reduce((sum, exercise) => sum + exercise.period_fulfilled, 0);
+  const cards = active.map(([key, name]) => {
+    const exercise = data.exercises[key];
+    return `<button data-history="${key}" class="card"><span class="row"><strong>${name}</strong>${icon("open")}</span>
+      <span class="num">${exercise.period_done}</span> ${exercise.period_target ? "/ " + exercise.period_target : "повт."}
+      ${exercise.period_target ? meter(exercise.period_fulfilled, exercise.period_target) +
+        `<span class="line">Осталось <b>${Math.max(0, exercise.period_target - exercise.period_fulfilled)}</b></span>` : "<small>Без цели</small>"}</button>`;
+  }).join("");
+  const chart = data.chart ?? [];
+  const charts = chart.length ? active.map(([key, name]) => {
+    const max = Math.max(1, ...chart.map((day) => day[key]));
+    const bars = chart.map((day) => {
+      const label = escapeHtml(formatDate(day.day) + " · " + day[key] + " повт.");
+      return `<i title="${label}" aria-label="${label}" role="img" style="height:${Math.max(2, 70 * day[key] / max)}px"></i>`;
+    }).join("");
+    return `<article class="card"><strong>${name}</strong><div class="bars">${bars}</div><div class="row period">
+      <small>${formatDate(chart[0].day)}</small><small>${formatDate(chart.at(-1).day)}</small></div></article>`;
+  }).join("") : "";
+  const unclassified = data.history.filter((set) => !exercises[set.exercise]);
+  return `<h1>Моя статистика</h1>${periodControls(data)}
+    <section class="hero"><strong>Повторения за ${state.periods.stats === "week" ? "неделю" : "день"}</strong>
+      <div class="big">${done}</div>${target ? meter(fulfilled, target) +
+        `<small>Выполнено ${Math.round(100 * fulfilled / target)}% цели</small>` : ""}</section>
+    ${debtCard(data)}
+    ${cards ? `<h2>Упражнения</h2><div class="grid">${cards}</div>` :
+      '<p class="muted">За этот период целей и подсчитанных подходов нет.</p>'}
+    ${unclassified.length ? `<h2>Другие отправки</h2><div class="panel">${setRows(unclassified, data)}</div>` : ""}
+    ${charts ? `<h2>Динамика</h2><div class="grid">${charts}</div>` : ""}${moreHistory(data)}`;
+}
+
+function setLabel(set) {
+  if (set.reps != null) return set.estimated ? "Оценка" : "Подтверждён";
+  return {
+    queued: "Ожидает подсчёта",
+    unresolved: "Не удалось подсчитать",
+    error: "Не удалось обработать",
+    duplicate: "Повторная отправка",
+    processing: "Идёт подсчёт",
+    uncertain: "Не удалось подсчитать",
+    failed: "Не удалось обработать",
+    unrecognized: "Упражнение не распознано",
+  }[set.status] ?? "Нет результата";
+}
+function setTime(set, data) {
+  if (!set.sent || !data.timezone) return "";
+  return new Intl.DateTimeFormat("ru-RU", {
+    timeZone: data.timezone, hour: "2-digit", minute: "2-digit",
+  }).format(new Date(set.sent * 1000));
+}
+function setRows(sets, data) {
+  return sets.map((set, index) => `<button class="line" data-set="${escapeHtml(set.id)}" data-index="${index + 1}">
+    <span>${set.sent && data.timezone ? setTime(set, data) + " · " : ""}Подход ${index + 1}</span>
+    <strong>${set.reps == null ? setLabel(set) : set.reps + " повт."} ›</strong></button>`).join("");
+}
+function history(data, exercise) {
+  const groups = new Map();
+  for (const set of data.history.filter((entry) => entry.exercise === exercise)) {
+    if (!groups.has(set.day)) groups.set(set.day, []);
+    groups.get(set.day).push(set);
+  }
+  const days = [...groups.keys()].sort().reverse();
+  return `<h1>${exercises[exercise]}</h1><p>${escapeHtml((data.member ?? data.user).name)} · История по дням</p>
+    <div class="stack">${days.map((day) => {
+      const sets = groups.get(day);
+      return `<section class="panel"><div class="row">
+        <h2 class="history-date">${formatDate(day, true)}</h2>
+        <b>${sets.reduce((sum, set) => sum + (set.reps ?? 0), 0)} повт.</b></div>${setRows(sets, data)}</section>`;
+    }).join("") || '<p class="muted">За этот период подходов нет.</p>'}</div>${moreHistory(data)}`;
+}
+function detail(data, { set, index }) {
+  const rows = [
+    ["Участник", (data.member ?? data.user).name],
+    ["Дата", formatDate(set.day, true) + (set.sent && data.timezone ? " · " + setTime(set, data) : "")],
+    ["Повторения", set.reps ?? "—"],
+    ["Подсчёт", setLabel(set)],
+  ];
+  const videoLink = set.video_url && /^https:\/\/t\.me\/(?:c\/\d+|[A-Za-z0-9_]+)\/\d+(?:\/\d+)?$/.test(set.video_url);
+  return `<h1>Подход ${index}</h1><section class="panel">
+    <div class="video-actions"><button data-watch class="action">Смотреть видео</button>
+    ${videoLink ? `<a data-telegram href="${escapeHtml(set.video_url)}">Открыть в Telegram</a>` : ""}</div>
+    <div id="video" aria-live="polite"></div>
+    <h2>${exercises[set.exercise] ?? "Видео тренировки"}</h2>
+    ${rows.map(([key, value]) => `<div class="line"><span>${key}</span><strong>${escapeHtml(value)}</strong></div>`).join("")}</section>`;
+}
+function ranking(data) {
+  return `<h1>Рейтинг группы</h1>${periodControls(data, true)}
+    <div class="switch exercise-switch" aria-label="Упражнение">${Object.entries(exercises).map(([key, name]) =>
+      `<button data-exercise="${key}" aria-pressed="${state.exercise === key}">${name}</button>`).join("")}</div>
+    <section class="panel"><strong>По числу повторений</strong>
+    ${data.ranking.map((member) => `<button data-member="${escapeHtml(member.id)}" class="line">
+      <span>${member.rank}. ${escapeHtml(member.name)}${String(member.id) === String(data.user.id) ? " · вы" : ""}</span>
+      <strong>${member.reps} ›</strong></button>`).join("") || '<p class="muted">За этот период результатов нет.</p>'}</section>`;
+}
+function profile(data) {
+  const subject = data.member ?? data.user;
+  const rows = Object.entries(exercises).map(([key, name]) =>
+    `<button class="line" data-history="${key}"><span>${name}</span><strong>${data.exercises[key].period_done} повт. ›</strong></button>`
+  ).join("");
+  return `<h1>${escapeHtml(subject.name)}</h1>
+    <p>${formatDate(data.start ?? data.end)}${data.start && data.start !== data.end ? " — " + formatDate(data.end) : ""}</p>
+    <section class="panel">${rows}</section>`;
+}
+function moreHistory(data) {
+  return data.next_history ? '<button data-more class="back">Показать ещё подходы</button><p role="status" id="history-status"></p>' : "";
+}
+async function loadMore(button) {
+  const data = state.dashboard;
+  const status = document.querySelector("#history-status");
+  const controller = new AbortController();
+  historyLoad = controller;
+  button.disabled = true;
+  try {
+    const response = await api(dashboardPath(state.route[0]?.member, data.next_history), {
+      signal: controller.signal,
+    });
+    const page = await response.json();
+    if (state.dashboard !== data) return;
+    data.history.push(...page.history);
+    data.next_history = page.next_history;
+    render();
+  } catch (error) {
+    status.textContent = error.message || "Не удалось загрузить подходы.";
+    button.disabled = false;
+  }
+}
+function goalPage(data) {
+  return `<h1>Мои цели</h1><form data-goal class="panel"><strong>Повторения в день</strong>
+    <p class="muted">Первая цель действует с сегодняшнего дня, изменения — с завтрашнего. Введите 0, чтобы отключить упражнение.</p>
+    ${Object.entries(exercises).map(([key, name]) => {
+      const { target, scheduled } = data.exercises[key];
+      return `<label class="field">${name}
+        <input name="${key}" type="number" inputmode="numeric" min="0" max="999999" required value="${scheduled?.target ?? target}">
+        <small>${target ? "Сегодня " + target + " повт." : "Сегодня без цели"}
+          ${scheduled ? " · с " + formatDate(scheduled.day) + " — " + (scheduled.target || "без цели") : ""}</small>
+        </label>`;
+    }).join("")}<button class="action" ${state.busy ? "disabled" : ""}>Сохранить цели</button>
+    <p role="status">${escapeHtml(state.status)}</p></form>`;
+}
+
+function releaseVideo() {
+  videoLoad?.abort();
+  videoLoad = null;
+  if (videoObjectUrl) {
+    URL.revokeObjectURL(videoObjectUrl);
+    videoObjectUrl = null;
+  }
+}
+async function watchVideo(button) {
+  const { set } = state.route.at(-1);
+  const player = view.querySelector("#video");
+  const controller = new AbortController();
+  videoLoad = controller;
+  button.disabled = true;
+  player.textContent = "Загружаем видео…";
+  const fail = () => {
+    if (videoLoad !== controller) return;
+    releaseVideo();
+    player.textContent = set.video_url ? "Видео недоступно здесь. Откройте его в Telegram." : "Видео недоступно.";
+    button.hidden = false;
+    button.disabled = false;
+  };
+  try {
+    const response = await api("/api/video/" + encodeURIComponent(set.id), {
+      signal: controller.signal, redirect: "error",
+    });
+    if (!response.headers.get("Content-Type")?.toLowerCase().startsWith("video/")) throw new Error();
+    const blob = await response.blob();
+    if (videoLoad !== controller) return;
+    videoObjectUrl = URL.createObjectURL(blob);
+    const video = document.createElement("video");
+    video.controls = true;
+    video.playsInline = true;
+    video.preload = "metadata";
+    video.addEventListener("error", fail, { once: true });
+    video.src = videoObjectUrl;
+    const close = document.createElement("button");
+    close.className = "back";
+    close.textContent = "Закрыть видео";
+    close.addEventListener("click", () => {
+      releaseVideo();
+      player.replaceChildren();
+      button.hidden = false;
+      button.disabled = false;
+      button.focus();
+    });
+    player.replaceChildren(video, close);
+    button.hidden = true;
+  } catch {
+    fail();
+  }
+}
+window.addEventListener("pagehide", releaseVideo);
+
+function render() {
+  releaseVideo();
+  nav.hidden = !telegram?.initData;
+  nav.innerHTML = tabs.map(([key, title, symbol]) =>
+    `<button data-tab="${key}" ${state.tab === key ? 'aria-current="page"' : ""}>${icon(symbol)}<span>${title}</span></button>`
+  ).join("");
+  const data = state.dashboard;
+  if (!telegram?.initData) {
+    const launch = window.location.hostname === "reps.let45fc.com"
+      ? '<a class="action" href="https://t.me/pushups_count_bot?start=reps">Открыть в Telegram</a>' : "";
+    view.innerHTML = `<div class="panel notice"><p>Откройте REPS из группы или меню бота в Telegram.</p>${launch}</div>`;
+    return;
+  }
+  if (state.error) {
+    view.innerHTML = `<div class="panel notice"><p role="alert">${escapeHtml(state.error)}</p>
+      <button data-retry class="action">Повторить</button>
+      ${state.route.length ? '<button data-back class="back">‹ Назад</button>' : ""}</div>`;
+    return;
+  }
+  if (!data) {
+    view.innerHTML = '<p role="status">Загружаем статистику…</p>';
+    return;
+  }
+  avatar.hidden = false;
+  avatar.textContent = data.user.name.trim().split(/\s+/).slice(0, 2).map((part) => [...part][0]).join("").toUpperCase();
+  avatar.setAttribute("aria-label", data.user.name);
+  const route = state.route.at(-1);
+  if (route) {
+    view.innerHTML = '<button data-back class="back">‹ Назад</button>' +
+      (route.set ? detail(data, route) : route.exercise ? history(data, route.exercise) : profile(data));
+  } else {
+    view.innerHTML = { stats: dashboard, group: ranking, goals: goalPage }[state.tab](data);
+  }
+}
+document.addEventListener("click", (event) => {
+  const video = event.target.closest("[data-telegram]");
+  if (video && telegram?.openTelegramLink) {
+    event.preventDefault();
+    telegram.openTelegramLink(video.href);
+    return;
+  }
+  const button = event.target.closest("button");
+  if (!button || button.disabled) return;
+  const data = state.dashboard;
+  const action = button.dataset;
+  if (state.busy) return;
+  if ("watch" in action) {
+    watchVideo(button);
+    return;
+  }
+  if (action.tab && action.tab !== state.tab) {
+    rankingDashboard = null;
+    state.tab = action.tab;
+    state.route = [];
+    state.status = "";
+    load();
+  } else if (action.period && action.period !== state.periods[state.tab]) {
+    state.periods[state.tab] = action.period;
+    state.dates[state.tab] = null;
+    load();
+  } else if (action.move) {
+    state.dates[state.tab] = Number(action.move) < 0 ? dateOffset(data.start, -1) : dateOffset(data.end, 1);
+    load();
+  } else if (action.exercise && action.exercise !== state.exercise) {
+    state.exercise = action.exercise;
+    load();
+  } else if (action.member) {
+    rankingDashboard = data;
+    state.route.push({ member: action.member });
+    load(action.member);
+  } else if ("more" in action) {
+    loadMore(button);
+    return;
+  } else if (action.history) {
+    state.route.push({ exercise: action.history });
+    render();
+  } else if (action.set) {
+    const set = data.history.find((entry) => String(entry.id) === action.set);
+    if (!set) return;
+    state.route.push({ set, index: Number(action.index) });
+    render();
+  } else if ("back" in action) {
+    state.route.pop();
+    if (rankingDashboard && state.route.length === 0) {
+      historyLoad?.abort();
+      state.dashboard = rankingDashboard;
+      state.error = "";
+      rankingDashboard = null;
+    }
+    render();
+  } else if ("retry" in action) {
+    load();
+  } else {
+    return;
+  }
+  window.scrollTo(0, 0);
+});
+document.addEventListener("submit", async (event) => {
+  const form = event.target;
+  if (!("goal" in form.dataset)) return;
+  event.preventDefault();
+  if (state.busy) return;
+  state.busy = true;
+  state.status = "";
+  const buttons = [...view.querySelectorAll("form button")];
+  buttons.forEach((button) => { button.disabled = true; });
+  try {
+    const goals = Object.fromEntries(Object.keys(exercises).flatMap((key) => {
+      const { target, scheduled } = state.dashboard.exercises[key];
+      const value = form.elements[key].valueAsNumber;
+      return value === (scheduled?.target ?? target) ? [] : [[key, value]];
+    }));
+    if (!Object.keys(goals).length) {
+      view.querySelector('[role="status"]').textContent = "Цели без изменений.";
+      return;
+    }
+    await api("/api/goals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ goals }),
+    });
+    state.status = "Цели сохранены.";
+    await load();
+  } catch (error) {
+    state.status = error.message || "Не удалось сохранить цель.";
+    view.querySelector('[role="status"]').textContent = state.status;
+  } finally {
+    state.busy = false;
+    view.querySelectorAll("form button").forEach((button) => { button.disabled = false; });
+  }
+});
+telegram?.ready();
+telegram?.expand();
+if (telegram?.initData) load();
+else render();

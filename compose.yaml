@@ -19,6 +19,8 @@ services:
     image: push-up-counter-bot:${BOT_REVISION:-local}
     restart: unless-stopped
     init: true
+    ports:
+      - "127.0.0.1:${MINIAPP_HOST_PORT:-18765}:18765"
     cpus: 2
     mem_limit: 2g
     depends_on:
@@ -35,12 +37,22 @@ services:
       COUNTER_BACKEND: ${COUNTER_BACKEND:-api}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_VISION_MODEL: ${OPENAI_VISION_MODEL:-}
+      MINIAPP_URL: ${MINIAPP_URL:-}
       OMP_NUM_THREADS: 2
       OPENBLAS_NUM_THREADS: 1
     volumes:
       - analysis:/var/lib/pushups
     healthcheck:
-      test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.stat('/tmp/pushups-last-poll').st_mtime < 120"]
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import os, time, urllib.request
+          assert time.time() - os.stat('/tmp/pushups-last-poll').st_mtime < 120
+          if os.environ.get('MINIAPP_URL'):
+              with urllib.request.urlopen('http://127.0.0.1:18765/', timeout=2) as response:
+                  assert response.status == 200
       interval: 15s
       timeout: 3s
       start_period: 30s

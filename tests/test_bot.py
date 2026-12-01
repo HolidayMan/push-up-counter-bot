@@ -43,6 +43,7 @@ class BotTest(unittest.TestCase):
         video=False,
         origin=None,
         stable_id=None,
+        miniapp_url="",
     ):
         self.mid += 1
         msg = dict(
@@ -64,7 +65,7 @@ class BotTest(unittest.TestCase):
         if origin is not None:
             msg["forward_origin"] = origin
         update = {"update_id": self.mid, "message": msg}
-        args = dict(group=-42, zone=ZONE, username="testbot")
+        args = dict(group=-42, zone=ZONE, username="testbot", miniapp_url=miniapp_url)
         handle(self.db, update, **args)
         handle(self.db, update, **args)
         return self.mid
@@ -75,6 +76,18 @@ class BotTest(unittest.TestCase):
         result = {"status": "counted", "count": reps}
         complete(self.db, job, result, uid)
         complete(self.db, job, result, uid)
+
+    def test_miniapp_launches_from_group_and_private_chat(self):
+        url = "https://example.test"
+        self.send(text="/menu", miniapp_url=url)
+        self.send(group=False, text="/start reps", miniapp_url=url)
+        rows = self.db.execute("SELECT payload FROM outbox ORDER BY id").fetchall()
+        group, private = [
+            json.loads(row["payload"])["reply_markup"]["inline_keyboard"]
+            for row in rows
+        ]
+        self.assertEqual(group[-1][0]["url"], "https://t.me/testbot?start=reps")
+        self.assertEqual(private[0][0]["web_app"]["url"], url)
 
     def test_owner_and_debt_across_dst(self):
         self.send(text="/start")
