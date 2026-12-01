@@ -26,15 +26,26 @@ def connect(path):
     """)
     columns = {row["name"] for row in db.execute("PRAGMA table_info(sets)")}
     with db:
+        db.execute("BEGIN")
         for name, kind in (
             ("submitted_by", "INTEGER"),
             ("received_at", "INTEGER"),
             ("origin_kind", "TEXT"),
             ("file_unique_id", "TEXT"),
             ("sha256", "TEXT"),
+            ("status_message_id", "INTEGER"),
         ):
             if name not in columns:
                 db.execute(f"ALTER TABLE sets ADD COLUMN {name} {kind}")
+        if "status_for" not in {
+            row["name"] for row in db.execute("PRAGMA table_info(outbox)")
+        }:
+            db.execute("ALTER TABLE outbox ADD COLUMN status_for INTEGER")
+            db.execute("CREATE UNIQUE INDEX outbox_status_for ON outbox(status_for)")
+            db.execute("""UPDATE outbox SET status_for=json_extract(payload,'$.reply_parameters.message_id')
+                          WHERE json_extract(payload,'$.text')='Видео получено. Считаю повторы.'
+                          AND json_extract(payload,'$.reply_parameters.message_id') IN
+                              (SELECT mid FROM sets WHERE status='queued')""")
         for field in ("file_unique_id", "sha256"):
             db.execute(f"""CREATE UNIQUE INDEX IF NOT EXISTS active_{field} ON sets({field})
                            WHERE {field} IS NOT NULL AND status IN ('queued','counted','estimated','unresolved')""")
@@ -98,7 +109,7 @@ def set_goal(db, uid, day, target):
     return effective
 
 
-def post(db, chat, text, *, buttons=None, reply=None, topic=None):
+def post(db, chat, text, *, buttons=None, reply=None, topic=None, track_status=False):
     data = {"chat_id": chat, "text": text}
     if buttons:
         data["reply_markup"] = {"inline_keyboard": buttons}
@@ -109,7 +120,11 @@ def post(db, chat, text, *, buttons=None, reply=None, topic=None):
         }
     if topic:
         data["message_thread_id"] = topic
-    db.execute("INSERT INTO outbox(payload) VALUES (?)", (json.dumps(data),))
+    db.execute(
+        """INSERT INTO outbox(payload,status_for) VALUES (?,?)
+           ON CONFLICT(status_for) DO UPDATE SET payload=excluded.payload, failed=0""",
+        (json.dumps(data), reply if track_status else None),
+    )
 
 
 def reserve_bytes(db, job, digest):
@@ -189,4 +204,6 @@ def complete(db, job, result, chat):
                     "SELECT name FROM people WHERE uid=?", (job["uid"],)
                 ).fetchone()[0]
                 label += f" Участник: {name}."
-            post(db, chat, label, reply=job["mid"], topic=job["topic"])
+            post(
+                db, chat, label, reply=job["mid"], topic=job["topic"], track_status=True
+            )

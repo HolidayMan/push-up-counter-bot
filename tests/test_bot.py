@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from bot.__main__ import analyze_job, deliver
 from bot.handlers import handle
 from bot.ledger import complete, connect, progress
+from bot.telegram import TelegramError
 
 ZONE = ZoneInfo("Europe/Warsaw")
 
@@ -105,6 +106,7 @@ class BotTest(unittest.TestCase):
 
             def call(self, method, **payload):
                 self.sent.append(payload)
+                return {"message_id": len(self.sent) + 100}
 
         api = MockAPI()
         while self.db.execute("SELECT count(*) FROM outbox").fetchone()[0]:
@@ -127,8 +129,80 @@ class BotTest(unittest.TestCase):
         complete(self.db, job(), {"status": "counted", "count": 12}, 11)
         self.assertEqual(progress(self.db, 11, "2026-03-28")["total"], 12)
         self.assertEqual(
-            self.db.execute("SELECT count(*) FROM outbox").fetchone()[0], 3
+            self.db.execute("SELECT count(*) FROM outbox").fetchone()[0], 2
         )
+
+    def test_status_edited_after_restart_and_edit_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "trial.sqlite3"
+            self.db = connect(path)
+            mid = self.send(video=True, group=True, mode="group")
+            job = self.db.execute("SELECT * FROM sets").fetchone()
+            api = Mock()
+            api.call.return_value = {"message_id": 321}
+            deliver(api, self.db)
+            self.assertEqual(api.call.call_args.args, ("sendMessage",))
+            self.assertEqual(
+                api.call.call_args.kwargs["reply_parameters"]["message_id"], mid
+            )
+            self.db.close()
+            self.db = connect(path)
+            self.addCleanup(self.db.close)
+            complete(self.db, job, {"status": "counted", "count": 18}, -42)
+            api.call.side_effect = TelegramError(0)
+            deliver(api, self.db)
+            with self.db:
+                self.db.execute("UPDATE outbox SET ready=0")
+            api.call.side_effect = TelegramError(
+                400, description="Bad Request: message is not modified"
+            )
+            deliver(api, self.db)
+            self.assertEqual(
+                self.db.execute("SELECT count(*) FROM outbox").fetchone()[0], 0
+            )
+            for call in api.call.call_args_list[1:]:
+                self.assertEqual(call.args, ("editMessageText",))
+                self.assertEqual(
+                    call.kwargs,
+                    {
+                        "chat_id": -42,
+                        "message_id": 321,
+                        "text": "Засчитано отжиманий: 18.",
+                    },
+                )
+
+    def test_fast_result_replaces_pending_status(self):
+        self.send(video=True, group=True, mode="group")
+        job = self.db.execute("SELECT * FROM sets").fetchone()
+        complete(self.db, job, {"status": "unresolved"}, -42)
+        api = Mock()
+        api.call.return_value = {"message_id": 765}
+        deliver(api, self.db)
+        api.call.assert_called_once()
+        self.assertEqual(api.call.call_args.args, ("sendMessage",))
+        self.assertIn("не удалось", api.call.call_args.kwargs["text"])
+
+    def test_deleted_status_replaced_with_result(self):
+        mid = self.send(video=True, group=True, mode="group")
+        api = Mock()
+        api.call.side_effect = [
+            {"message_id": 301},
+            TelegramError(400, description="Bad Request: message to edit not found"),
+            {"message_id": 302},
+        ]
+        deliver(api, self.db)
+        job = self.db.execute("SELECT * FROM sets").fetchone()
+        complete(self.db, job, {"status": "counted", "count": 8}, -42)
+        deliver(api, self.db)
+        deliver(api, self.db)
+        self.assertEqual(
+            [call.args[0] for call in api.call.call_args_list],
+            ["sendMessage", "editMessageText", "sendMessage"],
+        )
+        self.assertEqual(
+            api.call.call_args.kwargs["reply_parameters"]["message_id"], mid
+        )
+        self.assertEqual(api.call.call_args.kwargs["text"], "Засчитано отжиманий: 8.")
 
     def test_regular_video_uses_sender_and_timestamp(self):
         self.send(text="/start pair")

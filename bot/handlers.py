@@ -173,7 +173,8 @@ def handle(db, update, *, mode, group, code, zone, username):
             post(
                 db,
                 cid,
-                "Видео получено. Считаю повторы.",
+                "Считаю повторы…",
+                track_status=True,
                 reply=msg["message_id"],
                 topic=topic,
             )

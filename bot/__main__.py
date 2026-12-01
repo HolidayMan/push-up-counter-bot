@@ -40,12 +40,38 @@ def analyze_job(api, job, backend, cache, database):
 
 def deliver(api, db):
     for row in db.execute(
-        "SELECT id,payload FROM outbox WHERE ready<=? AND failed=0 ORDER BY id LIMIT 6",
+        """SELECT o.id,o.payload,o.status_for,s.status_message_id FROM outbox o
+           LEFT JOIN sets s ON s.mid=o.status_for
+           WHERE o.ready<=? AND o.failed=0 ORDER BY o.id LIMIT 6""",
         (time.time(),),
     ).fetchall():
+        payload = json.loads(row["payload"])
+        status_id = row["status_message_id"]
         try:
-            api.call("sendMessage", **json.loads(row["payload"]))
+            if status_id:
+                api.call(
+                    "editMessageText",
+                    chat_id=payload["chat_id"],
+                    message_id=status_id,
+                    text=payload["text"],
+                )
+            else:
+                sent = api.call("sendMessage", **payload)
+                if row["status_for"] is not None:
+                    status_id = sent["message_id"]
         except TelegramError as exc:
+            if status_id and exc.status == 400:
+                if "message is not modified" in exc.description:
+                    with db:
+                        db.execute("DELETE FROM outbox WHERE id=?", (row["id"],))
+                    continue
+                if "message to edit not found" in exc.description:
+                    with db:
+                        db.execute(
+                            "UPDATE sets SET status_message_id=NULL WHERE mid=?",
+                            (row["status_for"],),
+                        )
+                    continue
             terminal = exc.status in (400, 403)
             with db:
                 db.execute(
@@ -57,6 +83,11 @@ def deliver(api, db):
                 break
         else:
             with db:
+                if status_id and not row["status_message_id"]:
+                    db.execute(
+                        "UPDATE sets SET status_message_id=? WHERE mid=?",
+                        (status_id, row["status_for"]),
+                    )
                 db.execute("DELETE FROM outbox WHERE id=?", (row["id"],))
 
 

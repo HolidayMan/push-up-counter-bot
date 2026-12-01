@@ -9,7 +9,8 @@ from urllib.request import Request, urlopen
 
 
 class TelegramError(Exception):
-    def __init__(self, status, delay=0):
+    def __init__(self, status, delay=0, description=""):
+        self.description = description.lower()
         self.status, self.delay = status, delay
         super().__init__(f"Telegram request failed ({status})")
 
@@ -29,14 +30,20 @@ class Telegram:
                 obj = json.load(response)
         except HTTPError as exc:
             try:
-                delay = json.load(exc).get("parameters", {}).get("retry_after", 0)
+                body = json.load(exc)
             except ValueError:
-                delay = 0
-            raise TelegramError(exc.code, delay) from None
+                body = {}
+            raise TelegramError(
+                exc.code,
+                body.get("parameters", {}).get("retry_after", 0),
+                body.get("description", ""),
+            ) from None
         except (URLError, OSError, ValueError):
             raise TelegramError(0) from None
         if not obj.get("ok"):
-            raise TelegramError(obj.get("error_code", 0))
+            raise TelegramError(
+                obj.get("error_code", 0), description=obj.get("description", "")
+            )
         return obj["result"]
 
     def download(self, file_id, path):
