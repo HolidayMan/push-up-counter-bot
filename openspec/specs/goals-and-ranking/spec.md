@@ -2,7 +2,8 @@
 
 ## Purpose
 
-Track individual daily targets, outstanding debt and credited totals within a group.
+Track exercise-specific goals, debt and group rankings. Apply each member’s recurring schedule and date-specific exceptions when settling daily goals.
+
 ## Requirements
 ### Requirement: Apply goals on calendar days
 
@@ -15,7 +16,7 @@ A participant's first goal SHALL start on the command date in the group timezone
 
 ### Requirement: Carry and repay overdue reps
 
-Daily shortfalls SHALL carry forward. Reps above today's target SHALL pay down existing debt, up to the amount owed.
+Daily shortfalls remaining after applicable rest and attendance exemptions SHALL carry forward. A streak freeze SHALL preserve only the streak and leave the shortfall payable. Reps above today's target SHALL pay down existing debt, up to the amount owed.
 
 #### Scenario: Repay missed reps across two days
 
@@ -108,7 +109,7 @@ Participants SHALL be able to schedule training weekdays independently from rest
 - **WHEN** a participant explicitly takes an available rest day instead of confirming training
 - **THEN** that day counts toward the two-day weekly rest limit and records no training attendance.
 
-### Requirement: Apply unallocated weekly rest before spending a streak freeze
+### Requirement: Apply the nearest reserved rest day before unused rest and freezes
 
 The bot SHALL move the nearest still-available reserved rest day, or apply a free weekly rest day when an ordinary day with unmet active goals closes. It SHALL count manual and scheduled rest dates toward the same two-day allowance in the week of the missed day. Existing rest and unskipped training protections take precedence.
 
@@ -129,12 +130,17 @@ The bot SHALL move the nearest still-available reserved rest day, or apply a fre
 
 ### Requirement: Allow date-specific changes to weekly schedules
 
-A participant SHALL be able to skip today's scheduled workout or undo that choice today. The skipped date SHALL use ordinary daily goal and streak rules. A participant SHALL be able to move an effective upcoming rest date to an eligible date in the same week while keeping recurring weekdays intact.
+A participant SHALL be able to skip today's scheduled workout or undo that choice today. The skipped date SHALL use ordinary daily goal and streak rules. For a manual rest move, both dates SHALL be today or later in the current Monday–Sunday week. The destination SHALL be free of existing rest and confirmed attendance. Moving one occurrence SHALL preserve the recurring schedule.
 
 #### Scenario: Explicitly skip today's workout
 
 - **WHEN** a member marks today's scheduled training as skipped
 - **THEN** the ordinary exercise targets apply and completing them earns the daily goal.
+
+#### Scenario: Undo today's workout skip
+
+- **WHEN** a member undoes today's skip
+- **THEN** the day is scheduled training again and future occurrences keep their usual weekday.
 
 #### Scenario: Make a one-week rest change
 
