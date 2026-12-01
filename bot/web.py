@@ -23,6 +23,7 @@ from .ledger import (
     RestTrainingConflictError,
     TrainingAttendanceError,
     connect,
+    delete_own_set,
     progress,
     rest_state,
     set_goal,
@@ -44,6 +45,7 @@ STATIC_FILES = {
 PAGES_ORIGIN = "https://holidayman.github.io"
 PAGES_FRONTEND = PAGES_ORIGIN + "/push-up-counter-bot/"
 VIDEO_PATH = re.compile(r"/api/video/([1-9][0-9]{0,15})")
+DELETE_SET_PATH = re.compile(r"/api/sets/([1-9][0-9]{0,15})/delete")
 CORS_HEADERS = {"authorization", "content-type"}
 HISTORY_SIZE = 100
 MAX_INIT_DATA_AGE = 3600
@@ -642,10 +644,13 @@ class MiniAppHandler(BaseHTTPRequestHandler):
             return
         dashboard_request = self.command == "GET" and path == "/api/dashboard"
         mutation = MUTATIONS.get(path) if self.command == "POST" else None
+        delete_request = (
+            DELETE_SET_PATH.fullmatch(path) if self.command == "POST" else None
+        )
         video_request = (
             VIDEO_PATH.fullmatch(path) if self.command == "GET" and not query else None
         )
-        if not (dashboard_request or mutation or video_request):
+        if not (dashboard_request or mutation or video_request or delete_request):
             raise RequestError(404, "not_found")
         auth = self.headers.get_all("Authorization", [])
         if len(auth) != 1:
@@ -659,6 +664,40 @@ class MiniAppHandler(BaseHTTPRequestHandler):
             with closing(self.server.connect_db()) as db, db.transaction():
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 result = dashboard(db, self.server.group, user, today, _query(query))
+        elif delete_request:
+            if query or self._body() != {}:
+                raise RequestError(400, "invalid_set_delete")
+            with closing(self.server.connect_db()) as db:
+                reply = db.execute(
+                    "SELECT status_message_id FROM sets WHERE mid=%s AND uid=%s",
+                    (int(delete_request[1]), user["id"]),
+                ).fetchone()
+                deleted = delete_own_set(
+                    db, self.server.group, user["id"], int(delete_request[1])
+                )
+            if not deleted:
+                raise RequestError(404, "set_not_found")
+            try:
+                removed = (
+                    self.server.api.call(
+                        "deleteMessage",
+                        chat_id=self.server.group,
+                        message_id=int(delete_request[1]),
+                    )
+                    is True
+                )
+            except TelegramError:
+                removed = False
+            if removed and reply and reply["status_message_id"]:
+                try:
+                    self.server.api.call(
+                        "deleteMessage",
+                        chat_id=self.server.group,
+                        message_id=reply["status_message_id"],
+                    )
+                except TelegramError:
+                    pass
+            result = {"deleted": True, "telegram_deleted": removed}
         else:
             save, invalid = mutation
             if query:
@@ -687,7 +726,7 @@ class MiniAppHandler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self):
         path, _, _ = self.path.partition("?")
-        if path in MUTATIONS:
+        if path in MUTATIONS or DELETE_SET_PATH.fullmatch(path):
             method = "POST"
         elif path == "/api/dashboard" or VIDEO_PATH.fullmatch(path):
             method = "GET"

@@ -284,20 +284,30 @@ function history(data, exercise) {
         <b>${sets.reduce((sum, set) => sum + (set.reps ?? 0), 0)} повт.</b></div>${setRows(sets, data)}</section>`;
     }).join("") || '<p class="muted">За этот период подходов нет.</p>'}</div>${moreHistory(data)}`;
 }
-function detail(data, { set, index }) {
+function detail(data, { set, index, deleteConfirm = false }) {
   const rows = [
     ["Участник", (data.member ?? data.user).name],
     ["Дата", formatDate(set.day, true) + (set.sent && data.timezone ? " · " + setTime(set, data) : "")],
     ["Повторения", set.reps ?? "—"],
     ["Подсчёт", setLabel(set)],
   ];
+  const ownSet = String((data.member ?? data.user).id) === String(data.user.id);
   const videoLink = set.video_url && /^https:\/\/t\.me\/(?:c\/\d+|[A-Za-z0-9_]+)\/\d+(?:\/\d+)?$/.test(set.video_url);
   return `<h1>Подход ${index}</h1><section class="panel">
     <div class="video-actions"><button data-watch class="action">Смотреть видео</button>
     ${videoLink ? `<a data-telegram href="${escapeHtml(set.video_url)}">Открыть в Telegram</a>` : ""}</div>
     <div id="video" aria-live="polite"></div>
     <h2>${exercises[set.exercise] ?? "Видео тренировки"}</h2>
-    ${rows.map(([key, value]) => `<div class="line"><span>${key}</span><strong>${escapeHtml(value)}</strong></div>`).join("")}</section>`;
+    ${rows.map(([key, value]) => `<div class="line"><span>${key}</span><strong>${escapeHtml(value)}</strong></div>`).join("")}</section>
+    ${ownSet ? `<section class="panel delete-set"><button data-delete-set class="action danger" aria-expanded="${deleteConfirm}" aria-controls="delete-confirm" ${deleteConfirm ? "hidden" : ""}>Удалить подход из REPS</button>
+      <p class="muted">Повторения будут убраны из статистики. Бот также попробует удалить видео из группы Telegram. Оригинал в другом чате останется.</p>
+      <div id="delete-confirm" role="group" aria-labelledby="delete-confirm-title" aria-describedby="delete-confirm-description" ${deleteConfirm ? "" : "hidden"}>
+        <h2 id="delete-confirm-title">Удалить подход?</h2>
+        <p id="delete-confirm-description">Повторения будут убраны из REPS, а бот попробует удалить видео из группы Telegram. Оригинал в другом чате останется. Отменить удаление нельзя.</p>
+        <div class="video-actions"><button data-cancel-delete class="back">Отмена</button>
+          <button data-confirm-delete class="action danger">Да, удалить подход</button></div>
+      </div>
+      <p data-delete-status role="status" class="form-status"></p></section>` : ""}`;
 }
 function ranking(data) {
   return `<h1>Рейтинг группы</h1>${periodControls(data, true)}
@@ -502,6 +512,9 @@ function render() {
   } else {
     view.innerHTML = { stats: dashboard, group: ranking, goals: goalPage }[state.tab](data);
   }
+  if (state.statusForm === "set-delete" && state.status) {
+    view.insertAdjacentHTML("afterbegin", `<p role="status" class="panel">${escapeHtml(state.status)}</p>`);
+  }
 }
 document.addEventListener("click", (event) => {
   const video = event.target.closest("[data-telegram]");
@@ -515,6 +528,20 @@ document.addEventListener("click", (event) => {
   const data = state.dashboard;
   const action = button.dataset;
   if (state.busy) return;
+  if ("deleteSet" in action) {
+    state.route.at(-1).deleteConfirm = true;
+    render();
+    view.querySelector("[data-cancel-delete]")?.focus();
+    return;
+  }
+  if ("cancelDelete" in action) {
+    cancelDelete();
+    return;
+  }
+  if ("confirmDelete" in action) {
+    deleteSet(button);
+    return;
+  }
   if ("watch" in action) {
     watchVideo(button);
     return;
@@ -552,6 +579,10 @@ document.addEventListener("click", (event) => {
     state.route.push({ set, index: Number(action.index) });
     render();
   } else if ("back" in action) {
+    if (state.route.at(-1)?.deleteConfirm) {
+      cancelDelete();
+      return;
+    }
     state.route.pop();
     if (rankingDashboard && state.route.length === 0) {
       historyLoad?.abort();
@@ -567,6 +598,48 @@ document.addEventListener("click", (event) => {
   }
   window.scrollTo(0, 0);
 });
+function cancelDelete() {
+  const route = state.route.at(-1);
+  if (!route?.deleteConfirm || state.busy) return;
+  route.deleteConfirm = false;
+  render();
+  view.querySelector("[data-delete-set]")?.focus();
+}
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && state.route.at(-1)?.deleteConfirm && !state.busy) {
+    event.preventDefault();
+    cancelDelete();
+  }
+});
+async function deleteSet(button) {
+  const data = state.dashboard;
+  const set = state.route.at(-1)?.set;
+  if (!set || !state.route.at(-1).deleteConfirm || String((data.member ?? data.user).id) !== String(data.user.id)) return;
+  state.busy = true;
+  button.disabled = true;
+  const status = view.querySelector("[data-delete-status]");
+  status.textContent = "Удаляем подход…";
+  try {
+    const response = await api("/api/sets/" + encodeURIComponent(set.id) + "/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const result = await response.json();
+    state.statusForm = "set-delete";
+    state.status = result.telegram_deleted
+      ? "Подход удалён из REPS и видео удалено из группы Telegram."
+      : "Подход удалён из REPS. Видео не удалось удалить из группы Telegram: проверьте права бота и срок удаления сообщения.";
+    rankingDashboard = null;
+    state.route.pop();
+    await load();
+  } catch (error) {
+    status.textContent = error.message || "Не удалось удалить подход.";
+  } finally {
+    state.busy = false;
+    button.disabled = false;
+  }
+}
 function selectedWeekdays(form) {
   return [...form.querySelectorAll("input:checked")].map((input) => Number(input.value));
 }

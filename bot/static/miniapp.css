@@ -101,3 +101,6 @@ a.action{display:inline-block;text-decoration:none}
 .weekday input:disabled+span{opacity:.55}
 .weekday input:focus-visible+span{outline:3px solid #718a24;outline-offset:1px}
 .form-status:empty{margin:0}
+
+.delete-set{margin-top:16px}
+.action.danger{background:#a1352b;color:#fff}
