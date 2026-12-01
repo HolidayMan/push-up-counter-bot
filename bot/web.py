@@ -260,7 +260,78 @@ def _rest_day_sql(uid, day):
     )
 
 
-def _ranking(db, exercise, start, end, sort_by):
+def _daily_goals(db, uids, end, *, history=False, today=None):
+    """Fetch independent daily goal progress for all requested participants at once."""
+    rows = db.execute(
+        sql.SQL(
+            """WITH requested AS (
+                   SELECT unnest(%s::bigint[]) AS uid
+               ), goal_rows AS (
+                   SELECT uid,day,target,'pushup' AS exercise FROM goals JOIN requested USING(uid)
+                   UNION ALL SELECT uid,day,target,'squat' FROM squat_goals JOIN requested USING(uid)
+               ), dates AS (
+                   SELECT u.uid,d.day::date AS day
+                   FROM requested u
+                   CROSS JOIN LATERAL generate_series(
+                       CASE WHEN %s THEN (SELECT MIN(day)::date FROM goal_rows
+                           WHERE uid=u.uid AND target>0) ELSE %s::date END,
+                       %s::date,interval '1 day'
+                   ) d(day)
+               ), activity AS (
+                   SELECT uid,day,exercise,SUM(reps) AS reps FROM credited_sets
+                   WHERE uid=ANY(%s) AND day BETWEEN %s AND %s GROUP BY uid,day,exercise
+               )
+               SELECT d.uid,d.day::text AS day,{rest_day} AS rest,
+                   EXISTS(SELECT 1 FROM training_attendance t
+                       WHERE t.uid=d.uid AND t.day=d.day::text) AS attended,
+                   COALESCE(SUM(g.target),0)::bigint AS target,
+                   COALESCE(SUM(a.reps),0)::bigint AS actual,
+                   COALESCE(SUM(LEAST(g.target,COALESCE(a.reps,0))),0)::bigint AS done
+               FROM dates d
+               LEFT JOIN LATERAL (
+                   SELECT DISTINCT ON (exercise) exercise,target FROM goal_rows
+                   WHERE uid=d.uid AND day<=d.day::text ORDER BY exercise,day DESC
+               ) g ON g.target>0
+               LEFT JOIN activity a ON a.uid=d.uid AND a.day=d.day::text
+                   AND a.exercise=g.exercise
+               GROUP BY d.uid,d.day ORDER BY d.uid,d.day"""
+        ).format(rest_day=_rest_day_sql(uid=sql.SQL("d.uid"), day=sql.SQL("d.day"))),
+        (uids, history, end, end, uids, "0001-01-01" if history else end, end),
+    )
+    result = {uid: [] for uid in uids}
+    streaks = dict.fromkeys(uids, 0)
+    for row in rows:
+        uid = row["uid"]
+        target = 0 if row["rest"] else row["target"]
+        done = 0 if row["rest"] else row["done"]
+        if row["rest"]:
+            status = "rest"
+        elif not target:
+            status = "none"
+        elif row["attended"] or done >= target:
+            status = "complete"
+            streaks[uid] += 1
+        elif row["day"] >= (today or end):
+            status = "pending"
+        else:
+            status = "missed"
+            streaks[uid] = 0
+        result[uid].append(
+            dict(
+                day=row["day"],
+                status=status,
+                done=done,
+                target=target,
+                actual=0 if row["rest"] else row["actual"],
+                streak=streaks[uid],
+            )
+        )
+    if history:
+        result = {uid: days[-7:] for uid, days in result.items()}
+    return result
+
+
+def _ranking(db, exercise, start, end, sort_by, today):
     combined = exercise == "all"
     exercises = list(GOAL_TABLES) if combined else [exercise]
     goals = sql.SQL(" UNION ALL ").join(
@@ -311,10 +382,25 @@ def _ranking(db, exercise, start, end, sort_by):
         ),
         (end, end, exercises, start, end, start, start),
     )
+    rows = list(rows)
+    daily = _daily_goals(db, [row["id"] for row in rows], today)
+    today_goals = {
+        uid: {key: days[0][key] for key in ("done", "actual", "target", "status")}
+        for uid, days in daily.items()
+    }
     if combined:
-        return [dict(row, rank=rank) for rank, row in enumerate(rows, 1)]
+        return [
+            dict(row, rank=rank, today_goal=today_goals[row["id"]])
+            for rank, row in enumerate(rows, 1)
+        ]
     return [
-        {"id": row["id"], "name": row["name"], "reps": row[exercise], "rank": rank}
+        {
+            "id": row["id"],
+            "name": row["name"],
+            "reps": row[exercise],
+            "rank": rank,
+            "today_goal": today_goals[row["id"]],
+        }
         for rank, row in enumerate(rows, 1)
     ]
 
@@ -470,7 +556,8 @@ def dashboard(db, group, user, today, query):
         "history": history,
         "next_history": next_history,
         "chart": _chart(db, uid, end),
-        "ranking": _ranking(db, exercise, start, end, sort_by),
+        "ranking": _ranking(db, exercise, start, end, sort_by, day),
+        "goal_days": _daily_goals(db, [uid], end, history=True, today=day)[uid],
     }
 
 

@@ -126,3 +126,10 @@ a.action{display:inline-block;text-decoration:none}
 .admin-submissions .line>strong{font-size:14px}
 .admin-heading{flex-wrap:wrap;margin:20px 0 16px}
 .admin-heading h1{margin:0}
+
+.hero .goal-target{font-size:clamp(17px,3vw,24px);letter-spacing:-.04em;font-weight:650}
+.goal-complete{background:radial-gradient(ellipse at 90% 15%,#fff5b4,transparent 58%),#d5f780;box-shadow:0 3px 20px #a0c44b36}
+.goal-history{margin-top:12px}
+.goal-history summary{cursor:pointer}
+.goal-history .line{font-size:13px}
+.member-goal{display:block;color:#54634a;font-size:12px;font-weight:500;line-height:1.35}
