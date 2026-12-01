@@ -199,6 +199,4 @@ class ExerciseLedgerTest(unittest.TestCase):
         payload = self.db.execute(
             "SELECT payload FROM outbox WHERE status_for=2"
         ).fetchone()["payload"]
-        self.assertEqual(
-            json.loads(payload)["text"], "Засчитано приседаний по оценке: 12."
-        )
+        self.assertEqual(json.loads(payload)["text"], "Засчитано приседаний: 12.")

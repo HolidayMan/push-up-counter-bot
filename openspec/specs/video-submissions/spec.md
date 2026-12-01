@@ -39,12 +39,17 @@ The bot SHALL apply both confirmed counts and numerical estimates to the ledger 
 #### Scenario: An estimate is returned
 
 - **WHEN** analysis produces an estimate while a counting reply is visible
-- **THEN** the reply labels the estimate, and the ledger credits the estimated reps to the original participant exactly once.
+- **THEN** the group reply names the credited exercise and count without a confidence label, and the ledger credits the estimated reps to the original participant exactly once.
 
 #### Scenario: An ambiguous recording needs review
 
 - **WHEN** local analysis lacks a confirmed count and visual review is configured
 - **THEN** the bot requests visual review and can use alternate local sampling if the review is unavailable. Repeated passes do not constitute independent confirmation.
+
+#### Scenario: An uncredited submission
+
+- **WHEN** a submission is declined
+- **THEN** its reply explains the reason supported by the available evidence.
 
 ### Requirement: Configure the paid visual review model
 
@@ -81,7 +86,7 @@ The bot SHALL credit repetitions to the exercise identified from the recording i
 
 ### Requirement: Count identifiable squat cycles in partial views
 
-The bot SHALL consider visible repetitive motion when a recording supports squat classification but clipped joints interrupt pose counting. Motion-based counts SHALL be labelled as estimates.
+The bot SHALL consider visible repetitive motion when a recording supports squat classification but clipped joints interrupt pose counting. The stored recognition result SHALL identify motion-based counts as estimates for diagnostic views.
 
 #### Scenario: Upper joints leave the frame during extension
 
