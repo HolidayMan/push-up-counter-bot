@@ -255,29 +255,67 @@ def classify_squats(path):
 
     gamma_lut = np.rint(255 * (np.arange(256) / 255) ** 0.42).astype(np.uint8)
     legs = []
+    anchors = []
     arms = [ArmTrack(), ArmTrack()]
     for frame, (_, poses, _) in enumerate(_observe(path, DEFAULT_MODEL, gamma_lut)):
         if not poses:
             legs.append((None, None))
             continue
         points = poses[0]
+        if _cropped_squat_evidence(points):
+            anchors.append(frame)
         legs.append(tuple(_leg_pose(points, side) for side in (0, 1)))
         for side, arm in enumerate(arms):
             arm.update(frame / FPS, elbow_signal(points, side))
 
     cycles = _cycles(legs, FPS)
+    strict_cycles = cycles
+    motion_fallback = False
+    if anchors and any(not any(pair) for pair in legs):
+        motion_candidates = cropped_motion_candidates(path, FPS)
+        cropped = _cropped_cycles(path, anchors, FPS, motion_candidates)
+        if len(cycles) < 2:
+            cropped = []
+        if (
+            len(motion_candidates) > max(len(cycles), len(cropped)) * 1.5
+            and cycles
+            and not any(arm.reps for arm in arms)
+        ):
+            return {
+                "status": "unresolved",
+                "reason": "partial_squat_coverage",
+                "motion_candidate_frames": [
+                    (cycle.start, cycle.bottom, cycle.end)
+                    for cycle in motion_candidates
+                ],
+                "candidate_squat_intervals_s": [
+                    (cycle.start / FPS, cycle.end / FPS) for cycle in motion_candidates
+                ],
+            }
+        if len(cropped) > len(cycles):
+            cycles = cropped
+            motion_fallback = True
     if not cycles:
         return None
     if any(arm.reps for arm in arms):
+        if motion_fallback:
+            # Competing arm cycles retain the original pose intervals for
+            # arbitration; optical motion cannot strengthen a squat claim.
+            cycles = strict_cycles
         return {
             "status": "unresolved",
             "reason": "mixed_exercises",
+            "arm_rep_count": max(len(arm.reps) for arm in arms),
             "candidate_squat_intervals_s": [
                 (cycle.start / FPS, cycle.end / FPS) for cycle in cycles
             ],
         }
-    if len(cycles) >= 2 and any(
-        not any(legs[frame]) for frame in range(cycles[0].start, cycles[-1].end)
+    if (
+        not motion_fallback
+        and len(cycles) >= 2
+        and any(
+            not any(legs[frame]) for frame in range(cycles[0].start, cycles[-1].end)
+        )
     ):
         try:
             inset_legs = [
@@ -295,7 +333,135 @@ def classify_squats(path):
     return {
         "status": "estimated",
         "exercise": "squat",
+        "motion_fallback": motion_fallback,
         "count": None,
         "estimate": len(cycles),
         "bottom_times_s": [round(cycle.bottom / FPS, 3) for cycle in cycles],
     }
+
+
+def _cropped_squat_evidence(points):
+    """Require a visible bent weight-bearing leg; never classify from motion alone."""
+    for side in (0, 1):
+        hip, knee, ankle = (points[i + side] for i in (23, 25, 27))
+        if any(
+            min(p.visibility, p.presence) < 0.45
+            or not (0 <= p.x <= 1 and 0 <= p.y <= 1)
+            for p in (hip, knee, ankle)
+        ):
+            continue
+        shoulder = points[11 + side]
+        if min(shoulder.visibility, shoulder.presence) < 0.45:
+            continue
+        torso_vertical = hip.y - shoulder.y
+        if torso_vertical < max(0.08, abs(hip.x - shoulder.x) * 0.8):
+            continue
+        angle = _knee_angle(hip, knee, ankle, depth=False)
+        if angle is not None and angle < 140 and ankle.y - hip.y > 0.10:
+            return True
+    return False
+
+
+def _vertical_motion(path):
+    """Measure foreground travel after removing the dominant camera translation."""
+    import cv2
+    import numpy as np
+    from pushup_counter.count_pushups import SIZE, frames
+
+    previous = None
+    yy, xx = np.mgrid[:SIZE, :SIZE]
+    region = (
+        (xx > SIZE * 0.1) & (xx < SIZE * 0.9) & (yy > SIZE * 0.12) & (yy < SIZE * 0.8)
+    )
+    for data in frames(path):
+        gray = cv2.cvtColor(
+            np.frombuffer(data, np.uint8).reshape((SIZE, SIZE, 3)), cv2.COLOR_RGB2GRAY
+        )
+        velocity = 0.0
+        if previous is not None:
+            flow = cv2.calcOpticalFlowFarneback(
+                previous, gray, None, 0.5, 3, 21, 3, 5, 1.2, 0
+            )
+            flow -= np.median(flow.reshape(-1, 2), axis=0)
+            vertical = flow[:, :, 1][region]
+            moving = vertical[np.abs(vertical) > SIZE * 0.004]
+            if len(moving) > SIZE * SIZE * 0.0007:
+                velocity = float(np.median(moving)) / SIZE
+        yield velocity
+        previous = gray
+
+
+def _motion_cycles(velocities, fps):
+    """Hysteresis rejects isolated reversals and requires travel in both directions."""
+    descending = True
+    down = up = reversal = 0.0
+    start = bottom = 0
+    events = []
+    for frame, velocity in enumerate(velocities):
+        if descending:
+            if velocity > 0:
+                down += velocity
+                bottom = frame
+                reversal = 0.0
+            else:
+                reversal -= velocity
+                if down > 0.03 and reversal > 0.021:
+                    descending = False
+                    up, reversal = reversal, 0.0
+                elif reversal > 0.021:
+                    down, reversal, start = 0.0, 0.0, frame
+        elif velocity < 0:
+            up -= velocity
+            reversal = 0.0
+        else:
+            reversal += velocity
+            if reversal > 0.021:
+                if up > 0.03 and fps * 0.5 <= frame - start <= fps * 5:
+                    events.append(SquatCycle(start, bottom, frame))
+                descending = True
+                down, up, reversal, start = reversal, 0.0, 0.0, max(0, frame - 2)
+    return events
+
+
+def _cropped_cycles(path, anchors, fps, candidates=None):
+    if candidates is None:
+        candidates = cropped_motion_candidates(path, fps)
+    supported = [
+        cycle
+        for cycle in candidates
+        if any(abs(frame - cycle.bottom) <= fps * 0.55 for frame in anchors)
+    ]
+    # Anatomical anchors bracket the same uninterrupted motion sequence;
+    # brief pose loss inside it does not truncate the observed repetitions.
+    if len(supported) < 3:
+        return []
+    first, last = supported[0].bottom, supported[-1].bottom
+    return [cycle for cycle in candidates if first <= cycle.bottom <= last]
+
+
+def cropped_motion_candidates(path, fps=8):
+    """Return measured periodic motion for semantic review, without naming an exercise."""
+    from bot.cycle_templates import refine_cycle_times
+
+    raw = _motion_cycles(_vertical_motion(path), fps)
+    refined = refine_cycle_times(path, raw, fps)
+    if refined:
+        return [SquatCycle(*cycle) for cycle in refined]
+    cycles = [cycle for cycle in raw if fps * 0.5 <= cycle.end - cycle.start <= fps * 5]
+    if len(cycles) < 3:
+        return []
+    period = median(b.bottom - a.bottom for a, b in zip(cycles, cycles[1:]))
+    bouts = []
+    current = []
+    for cycle in cycles:
+        if (
+            current
+            and not period * 0.55 <= cycle.bottom - current[-1].bottom <= period * 1.5
+        ):
+            if len(current) >= 4:
+                bouts.extend(current)
+            current = []
+        current.append(cycle)
+    if len(current) >= 4:
+        bouts.extend(current)
+    return bouts

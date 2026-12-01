@@ -40,6 +40,18 @@ class ReviewTest(unittest.TestCase):
             result = best_effort_count(Path("video.mp4"), "offline", Path("cache"))
         self.assertEqual(result, dict(pushups, exercise="pushup"))
 
+    def test_confirmed_pushups_win_over_optical_squat_fallback(self):
+        self.classify.return_value = {
+            "status": "estimated",
+            "exercise": "squat",
+            "estimate": 26,
+            "motion_fallback": True,
+        }
+        pushups = {"status": "counted", "count": 26}
+        with patch("pushup_counter.count_video", return_value=pushups):
+            result = best_effort_count(Path("video.mp4"), "offline", Path("cache"))
+        self.assertEqual(result, dict(pushups, exercise="pushup"))
+
     def test_confirmed_pushups_win_over_overlapping_squat_candidates(self):
         pushups = {"status": "counted", "count": 3, "end_times_s": [2, 4, 6]}
         overlapping = {
@@ -261,3 +273,82 @@ class SquatCyclesTest(unittest.TestCase):
         ):
             with self.subTest(poses=poses):
                 self.assertEqual(squat_events([(leg, leg) for leg in poses], 8), [])
+
+
+class CroppedMotionTest(unittest.TestCase):
+    def test_motion_requires_complete_travel_in_both_directions(self):
+        from bot.squats import _motion_cycles
+
+        descent = [0.01] * 5
+        ascent = [-0.01] * 5
+        self.assertEqual(len(_motion_cycles(descent + ascent + descent, 8)), 1)
+        self.assertEqual(_motion_cycles(descent + ascent[:1], 8), [])
+        self.assertEqual(_motion_cycles([0.001, -0.001] * 30, 8), [])
+
+    def test_short_wrong_direction_frame_does_not_split_a_cycle(self):
+        from bot.squats import _motion_cycles
+
+        signal = [0.01] * 4 + [-0.009] + [0.03] + [-0.01] * 5 + [0.01] * 4
+        self.assertEqual(len(_motion_cycles(signal, 8)), 1)
+
+    def test_each_local_crop_cycle_requires_anatomical_evidence(self):
+        from bot.squats import _cropped_cycles, _motion_cycles
+
+        signal = ([0.01] * 5 + [-0.01] * 5) * 4 + [0.01] * 5
+        with patch(
+            "bot.squats.cropped_motion_candidates",
+            return_value=_motion_cycles(signal, 8),
+        ):
+            self.assertEqual(_cropped_cycles(None, [], 8), [])
+        with patch(
+            "bot.squats.cropped_motion_candidates",
+            return_value=_motion_cycles(signal, 8),
+        ):
+            self.assertEqual(len(_cropped_cycles(None, [4, 14, 24, 34], 8)), 4)
+
+
+class CropReviewIntegrationTest(unittest.TestCase):
+    def test_api_classifies_exercise_but_uses_measured_cycles_for_count(self):
+        from bot.squats import SquatCycle
+
+        cycles = [SquatCycle(i * 12, i * 12 + 5, i * 12 + 10) for i in range(4)]
+        with (
+            patch.dict(os.environ, {"OPENAI_API_KEY": "test"}),
+            patch("bot.analysis.classify_squats", return_value=None),
+            patch("pushup_counter.count_video", return_value={"status": "unresolved"}),
+            patch("bot.analysis.cropped_motion_candidates", return_value=cycles),
+            patch(
+                "bot.analysis.classify_crop_activity", return_value="squat"
+            ) as review,
+        ):
+            result = best_effort_count(Path("video.mp4"), "api", Path("cache"))
+        self.assertEqual((result["exercise"], result["estimate"]), ("squat", 4))
+        review.assert_called_once()
+
+    def test_crop_review_cannot_override_independent_confirmed_pushups(self):
+        from bot.squats import SquatCycle
+
+        fallback = {
+            "status": "estimated",
+            "exercise": "squat",
+            "estimate": 26,
+            "motion_fallback": True,
+        }
+        with (
+            patch.dict(os.environ, {"OPENAI_API_KEY": "test"}),
+            patch("bot.analysis.classify_squats", return_value=fallback),
+            patch(
+                "pushup_counter.count_video",
+                return_value={"status": "counted", "count": 26},
+            ),
+            patch(
+                "bot.analysis.cropped_motion_candidates",
+                return_value=[SquatCycle(0, 4, 8)] * 4,
+            ),
+            patch(
+                "bot.analysis.classify_crop_activity", return_value="squat"
+            ) as review,
+        ):
+            result = best_effort_count(Path("video.mp4"), "api", Path("cache"))
+        self.assertEqual((result["exercise"], result["count"]), ("pushup", 26))
+        review.assert_not_called()

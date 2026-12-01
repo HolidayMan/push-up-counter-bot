@@ -5,7 +5,8 @@ import os
 import subprocess
 from collections import Counter
 
-from bot.squats import classify_squats
+from bot.crop_review import classify_crop_activity
+from bot.squats import SquatCycle, classify_squats, cropped_motion_candidates
 
 DEFAULT_VISION_MODEL = "gpt-6.1-terra"
 
@@ -40,9 +41,50 @@ def best_effort_count(path, backend, cache):
         logging.warning("Squat pose analysis unavailable: %s", type(exc).__name__)
         squat = None
 
-    if squat is not None and squat["status"] == "estimated" and squat["estimate"] > 1:
+    if (
+        squat is not None
+        and squat["status"] == "estimated"
+        and squat["estimate"] > 1
+        and not squat.get("motion_fallback")
+    ):
         return squat
     local = count_video(path, backend="offline", cache_dir=cache)
+    if (
+        backend == "api"
+        and os.getenv("OPENAI_API_KEY", "").strip()
+        and (
+            squat is None
+            or squat.get("status") == "estimated"
+            or squat.get("reason") == "partial_squat_coverage"
+            or squat.get("arm_rep_count", float("inf"))
+            <= len(squat.get("candidate_squat_intervals_s", [])) * 0.25
+        )
+        and local["status"] != "counted"
+    ):
+        try:
+            retained = (squat or {}).get("motion_candidate_frames", [])
+            candidates = (
+                [SquatCycle(*cycle) for cycle in retained]
+                if retained
+                else cropped_motion_candidates(path)
+            )
+            activity = classify_crop_activity(path, candidates) if candidates else None
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            logging.warning(
+                "Cropped activity review unavailable: %s", type(exc).__name__
+            )
+        else:
+            if activity == "squat":
+                return {
+                    "status": "estimated",
+                    "exercise": activity,
+                    "count": None,
+                    "estimate": len(candidates),
+                    "bottom_times_s": [
+                        round(cycle.bottom / 8, 3) for cycle in candidates
+                    ],
+                    "classification_source": "crop_visual_review",
+                }
     if squat is not None:
         intervals = squat.get("candidate_squat_intervals_s", [])
         if local["status"] == "counted" and local["count"] >= 2:

@@ -46,3 +46,11 @@ From the bot checkout, run `python -m benchmarks.exercises .local/exercise-bench
 Additional squat controls include [a weighted squat demonstration](https://commons.wikimedia.org/wiki/File:Squat_-_exercise_demonstration_video.webm) (2), [a barbell back squat](https://commons.wikimedia.org/wiki/File:Barbell_back_squat_exercise_demonstration.webm) (4) and [a squat with a frontal raise](https://commons.wikimedia.org/wiki/File:Squat_and_Frontal_Raise.webm) (6). A separate [deadlift clip](https://github.com/gkuarenas/squat-and-deadlift-counter/blob/main/videos/deadlift.mp4) checks for false credit.
 
 The production x86 Linux image returned a pose-based estimate of 20 on the squat recording without calling OpenAI. The macOS run estimated 19 from the same bytes. This recording was used during development and does not measure accuracy on unseen Telegram squats.
+
+### Spatial-crop regression controls
+
+Generate private crop controls with `python -m benchmarks.crops .local/exercise-benchmark/manifest.json .local/crop-benchmark --case squat-01`. Repeat `--case` to select more source recordings. The generator verifies each source hash before processing, removes audio, preserves the full timeline and records the source hash and crop rectangle in a derived manifest. Its seven variants retain the top or bottom 75%, top or bottom 60%, left or right 75%, or central 75% of each frame. Crops use even pixel boundaries and H.264 CRF 18 encoding.
+
+Run the resulting manifest with `python -m benchmarks.exercises .local/crop-benchmark/manifest.json`. The benchmark emits one JSON record per case, including exercise, credited count, status, reason, classification source when supplied and elapsed seconds, and exits nonzero if any case misses its reference exercise or count. `--case` is repeatable here too.
+
+Crop references inherit the source exercise and full-duration count. They are stress controls derived from known development footage, not independently labelled new recordings. A crop can remove the evidence needed to determine its count; review visibility separately before treating abstention as an accuracy defect. Include original and cropped push-ups and non-squat movement when evaluating squat recall, so improved recall does not conceal false squat credit. Keep all source videos, derived clips, manifests and raw benchmark output outside Git.

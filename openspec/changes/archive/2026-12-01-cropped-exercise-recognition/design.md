@@ -1,0 +1,1 @@
+Keep classification and counting in the current bot process. Use the private exercise manifest to compare predictions on original recordings and spatial crops. Keep a separate score for each source and framing so the number of derived clips does not obscure the number of distinct recordings.
