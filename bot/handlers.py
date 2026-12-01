@@ -1,10 +1,9 @@
 """Handle one Telegram update and acknowledge it only after committing its effects."""
 
-import hmac
 import time
 from datetime import datetime
 
-from .ledger import meta, post, progress, remember, set_goal
+from .ledger import post, progress, remember, set_goal
 
 MENU = [
     [
@@ -40,9 +39,9 @@ def stats_text(db, uid, day):
 def leaderboard(db, day, page):
     rows = db.execute(
         """SELECT p.name,COALESCE(SUM(s.reps),0) AS total,
-        COALESCE(SUM(CASE WHEN s.day=? THEN s.reps END),0) AS today
-        FROM people p LEFT JOIN sets s ON p.uid=s.uid AND s.status='counted' AND s.day<=?
-        GROUP BY p.uid ORDER BY total DESC,today DESC,p.name,p.uid LIMIT 16 OFFSET ?""",
+        COALESCE(SUM(CASE WHEN s.day=%s THEN s.reps END),0) AS today
+        FROM people p LEFT JOIN sets s ON p.uid=s.uid AND s.status='counted' AND s.day<=%s
+        GROUP BY p.uid ORDER BY total DESC,today DESC,p.name,p.uid LIMIT 16 OFFSET %s""",
         (day, day, page * 15),
     ).fetchall()
     lines = ["Лидеры · всего / сегодня"]
@@ -58,13 +57,13 @@ def leaderboard(db, day, page):
     return "\n".join(lines), ([pages] if pages else []) + MENU
 
 
-def handle(db, update, *, mode, group, code, zone, username):
+def handle(db, update, *, group, zone, username):
     callback = update.get("callback_query", {})
     msg = callback.get("message") or update.get("message") or {}
     chat = msg.get("chat", {})
     actor = callback.get("from") or msg.get("from") or {}
     uid, cid = actor.get("id"), chat.get("id")
-    with db:
+    with db.transaction():
         remember(db, "offset", update["update_id"] + 1)
         remember(db, "last_update", int(time.time()))
         if (
@@ -78,27 +77,12 @@ def handle(db, update, *, mode, group, code, zone, username):
         cmd, _, mention = (words[0].lower() if words else "").partition("@")
         if mention and mention != username.lower():
             return
-        if mode == "private":
-            if chat["type"] != "private" or uid != cid:
-                return
-            owner = meta(db, "owner")
-            if (
-                not owner
-                and cmd == "/start"
-                and len(words) == 2
-                and code
-                and hmac.compare_digest(words[1].encode(), code.encode())
-            ):
-                remember(db, "owner", uid)
-                owner = str(uid)
-            if owner != str(uid):
-                if cmd == "/start":
-                    post(db, cid, "Для привязки открой личную ссылку с тестового Mac.")
-                return
-        elif chat["type"] not in {"group", "supergroup"} or group != cid:
+        if chat["type"] not in {"group", "supergroup"} or group != cid:
             return
         key = "c:" + callback["id"] if callback else f"m:{cid}:{msg['message_id']}"
-        if not db.execute("INSERT OR IGNORE INTO seen VALUES(?)", (key,)).rowcount:
+        if not db.execute(
+            "INSERT INTO seen VALUES(%s) ON CONFLICT DO NOTHING", (key,)
+        ).rowcount:
             return
         video = msg.get("video_note") or msg.get("video")
         if (
@@ -134,29 +118,24 @@ def handle(db, update, *, mode, group, code, zone, username):
             unique = video.get("file_unique_id")
             previous = db.execute(
                 """SELECT status FROM sets WHERE
-                (file_unique_id=? OR file_id=?) AND status NOT IN ('error','needs_origin')
-                ORDER BY (status='awaiting_origin') ASC LIMIT 1""",
+                (file_unique_id=%s OR file_id=%s) AND status <> 'error' LIMIT 1""",
                 (unique, video["file_id"]),
             ).fetchone()
-            if previous and (previous["status"] != "awaiting_origin" or not origin):
-                text = (
-                    "Этот тестовый ролик ждёт пересылки с видимым автором."
-                    if previous["status"] == "awaiting_origin"
-                    else "Этот ролик уже принят. Повторного начисления нет."
-                )
+            if previous:
+                text = "Этот ролик уже принят. Повторного начисления нет."
                 post(db, cid, text, reply=msg["message_id"], topic=topic)
                 return
         name = " ".join(
             (author.get(k) or "").strip() for k in ("first_name", "last_name")
         ).strip()
         db.execute(
-            "INSERT OR REPLACE INTO people VALUES(?,?)",
+            "INSERT INTO people VALUES(%s,%s) ON CONFLICT(uid) DO UPDATE SET name=excluded.name",
             (author["id"], " ".join((name or str(author["id"])).split())[:100]),
         )
         if submission:
             db.execute(
                 """INSERT INTO sets(mid,uid,sent,day,file_id,topic,submitted_by,received_at,
-                          origin_kind,file_unique_id) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                          origin_kind,file_unique_id) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (
                     msg["message_id"],
                     author["id"],

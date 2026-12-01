@@ -1,11 +1,9 @@
 """Local long-polling service. Run one instance per bot token."""
 
-import fcntl
 import hashlib
 import json
 import logging
 import os
-import sqlite3
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -14,7 +12,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .handlers import handle
-from .ledger import complete, connect, meta, remember, reserve_bytes
+from .ledger import complete, connect, initialize, meta, remember, reserve_bytes
 from .telegram import Telegram, TelegramError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +27,7 @@ def analyze_job(api, job, backend, cache, database):
         api.download(job["file_id"], path)
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        with closing(sqlite3.connect(database)) as db:
+        with closing(connect(database)) as db:
             if existing_result := reserve_bytes(db, job, digest):
                 return existing_result
         result = count_video(path, backend=backend, cache_dir=cache)
@@ -42,7 +40,7 @@ def deliver(api, db):
     for row in db.execute(
         """SELECT o.id,o.payload,o.status_for,s.status_message_id FROM outbox o
            LEFT JOIN sets s ON s.mid=o.status_for
-           WHERE o.ready<=? AND o.failed=0 ORDER BY o.id LIMIT 6""",
+           WHERE o.ready<=%s AND o.failed=0 ORDER BY o.id LIMIT 6""",
         (time.time(),),
     ).fetchall():
         payload = json.loads(row["payload"])
@@ -62,60 +60,58 @@ def deliver(api, db):
         except TelegramError as exc:
             if status_id and exc.status == 400:
                 if "message is not modified" in exc.description:
-                    with db:
-                        db.execute("DELETE FROM outbox WHERE id=?", (row["id"],))
+                    with db.transaction():
+                        db.execute("DELETE FROM outbox WHERE id=%s", (row["id"],))
                     continue
                 if "message to edit not found" in exc.description:
-                    with db:
+                    with db.transaction():
                         db.execute(
-                            "UPDATE sets SET status_message_id=NULL WHERE mid=?",
+                            "UPDATE sets SET status_message_id=NULL WHERE mid=%s",
                             (row["status_for"],),
                         )
                     continue
             terminal = exc.status in (400, 403)
-            with db:
+            with db.transaction():
                 db.execute(
-                    "UPDATE outbox SET ready=?,failed=? WHERE id=?",
+                    "UPDATE outbox SET ready=%s,failed=%s WHERE id=%s",
                     (time.time() + max(5, exc.delay), int(terminal), row["id"]),
                 )
             logging.warning("Reply delivery failed: status %s", exc.status)
             if not terminal:
                 break
         else:
-            with db:
+            with db.transaction():
                 if status_id and not row["status_message_id"]:
                     db.execute(
-                        "UPDATE sets SET status_message_id=? WHERE mid=?",
+                        "UPDATE sets SET status_message_id=%s WHERE mid=%s",
                         (status_id, row["status_for"]),
                     )
-                db.execute("DELETE FROM outbox WHERE id=?", (row["id"],))
+                db.execute("DELETE FROM outbox WHERE id=%s", (row["id"],))
 
 
-def serve(api, db, mode, group, code, zone, backend):
+def serve(api, db, group, zone, backend):
     me = api.call("getMe")
-    identity = f"{me['id']}/{mode}/{group if mode == 'group' else ''}/{zone.key}"
+    identity = f"{me['id']}/{group}/{zone.key}"
     if meta(db, "identity", identity) != identity:
         raise RuntimeError(
-            "The database belongs to another bot, chat or timezone; use a different data directory."
+            "The database belongs to another bot, chat or timezone; use a different database."
         )
-    with db:
+    with db.transaction():
         remember(db, "identity", identity)
+    cutoff = int(meta(db, "started_at", 0))
+    if not cutoff:
+        cutoff = int(time.time())
+        with db.transaction():
+            remember(db, "started_at", cutoff)
     username = me["username"]
-    logging.info("Connected as @%s in %s mode", username, mode)
-    if mode == "private":
-        (DATA / "open-bot.url").write_text(
-            f"[InternetShortcut]\nURL=https://t.me/{username}?start={code}\n"
-        )
+    logging.info(
+        "Connected as @%s for group polling with the %s engine", username, backend
+    )
     next_menu_attempt = 0
     future = job = None
     with ThreadPoolExecutor(max_workers=1) as pool:
         while True:
-            menu_chat = group if mode == "group" else meta(db, "owner")
-            if (
-                menu_chat
-                and not meta(db, "commands_v1")
-                and time.time() >= next_menu_attempt
-            ):
+            if not meta(db, "commands_v1") and time.time() >= next_menu_attempt:
                 commands = [
                     {"command": name, "description": description}
                     for name, description in (
@@ -128,13 +124,13 @@ def serve(api, db, mode, group, code, zone, backend):
                 try:
                     api.call(
                         "setMyCommands",
-                        scope={"type": "chat", "chat_id": int(menu_chat)},
+                        scope={"type": "chat", "chat_id": group},
                         commands=commands,
                     )
                 except TelegramError as exc:
                     next_menu_attempt = time.time() + max(300, exc.delay)
                 else:
-                    with db:
+                    with db.transaction():
                         remember(db, "commands_v1", 1)
             if future and future.done():
                 try:
@@ -146,12 +142,12 @@ def serve(api, db, mode, group, code, zone, backend):
                     db,
                     job,
                     result,
-                    group if mode == "group" else int(meta(db, "owner")),
+                    group,
                 )
                 future = None
             if future is None:
                 job = db.execute(
-                    "SELECT * FROM sets WHERE status='queued' AND ready<=? ORDER BY sent,mid LIMIT 1",
+                    "SELECT * FROM sets WHERE status='queued' AND ready<=%s ORDER BY sent,mid LIMIT 1",
                     (time.time(),),
                 ).fetchone()
                 if job:
@@ -161,7 +157,7 @@ def serve(api, db, mode, group, code, zone, backend):
                         dict(job),
                         backend,
                         DATA / "judges",
-                        DATA / f"{mode}.sqlite3",
+                        "",
                     )
             deliver(api, db)
             offset = (
@@ -177,12 +173,15 @@ def serve(api, db, mode, group, code, zone, backend):
                     allowed_updates=["message", "callback_query"],
                 )
                 for update in updates:
+                    if update.get("message", {}).get("date", cutoff) < cutoff:
+                        with db.transaction():
+                            remember(db, "offset", update["update_id"] + 1)
+                            remember(db, "last_update", int(time.time()))
+                        continue
                     cb = handle(
                         db,
                         update,
-                        mode=mode,
                         group=group,
-                        code=code,
                         zone=zone,
                         username=username,
                     )
@@ -191,6 +190,7 @@ def serve(api, db, mode, group, code, zone, backend):
                             api.call("answerCallbackQuery", callback_query_id=cb)
                         except TelegramError:
                             pass
+                Path("/tmp/pushups-last-poll").touch()
             except TelegramError as exc:
                 logging.warning("Polling failed: status %s", exc.status)
                 if exc.status in (401, 404):
@@ -202,39 +202,23 @@ def main():
     os.umask(0o077)
     DATA.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    mode = os.getenv("BOT_MODE", "private")
-    group = int(os.environ["GROUP_CHAT_ID"]) if mode == "group" else None
-    if mode not in ("private", "group"):
-        raise ValueError("Invalid BOT_MODE")
+    group = int(os.environ["GROUP_CHAT_ID"])
+    if group >= 0:
+        raise ValueError("GROUP_CHAT_ID must be a signed Telegram group ID")
     zone = ZoneInfo(os.getenv("BOT_TIMEZONE", "Europe/Warsaw"))
-    backend = os.getenv("COUNTER_BACKEND", "codex")
-    if backend not in ("api", "codex", "offline"):
+    backend = os.getenv("COUNTER_BACKEND", "api")
+    if backend not in ("api", "offline"):
         raise ValueError("Invalid COUNTER_BACKEND")
-    lock = (DATA / "worker.lock").open("a")
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    db = connect(DATA / f"{mode}.sqlite3")
-    code = ""
-    if mode == "private":
-        pairing = DATA / "pairing-code"
-        if not pairing.exists():
-            import secrets
-
-            pairing.write_text(secrets.token_urlsafe(16))
-        code = pairing.read_text().strip()
-    logging.info("Starting %s worker; waiting for bot credentials", mode)
-    while True:
-        path = DATA / "token"
-        token = os.getenv("TELEGRAM_BOT_TOKEN") or (
-            path.read_text().strip() if path.exists() else ""
-        )
-        if not token:
-            time.sleep(3)
-            continue
-        try:
-            serve(Telegram(token), db, mode, group, code, zone, backend)
-        except TelegramError as exc:
-            logging.warning("Connection failed: status %s", exc.status)
-            time.sleep(max(exc.delay, 10))
+    if backend == "api" and not os.getenv("OPENAI_API_KEY"):
+        raise ValueError("The API backend requires OPENAI_API_KEY")
+    api = Telegram(os.environ["TELEGRAM_BOT_TOKEN"])
+    with closing(connect()) as db:
+        if not db.execute(
+            "SELECT pg_try_advisory_lock(84039261) AS acquired"
+        ).fetchone()["acquired"]:
+            raise RuntimeError("Another worker owns this database")
+        initialize(db)
+        serve(api, db, group, zone, backend)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,49 @@
+name: push-up-counter
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: counter
+      POSTGRES_DB: pushups
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a database password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "counter", "-d", "pushups"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  bot:
+    build: .
+    image: push-up-counter-bot:${BOT_REVISION:-local}
+    restart: unless-stopped
+    init: true
+    cpus: 2
+    mem_limit: 2g
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: counter
+      PGDATABASE: pushups
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set the bot token}
+      GROUP_CHAT_ID: ${GROUP_CHAT_ID:?Set the signed group ID}
+      BOT_TIMEZONE: ${BOT_TIMEZONE:-Europe/Warsaw}
+      COUNTER_BACKEND: ${COUNTER_BACKEND:-api}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OMP_NUM_THREADS: 2
+      OPENBLAS_NUM_THREADS: 1
+    volumes:
+      - analysis:/var/lib/pushups
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.stat('/tmp/pushups-last-poll').st_mtime < 120"]
+      interval: 15s
+      timeout: 3s
+      start_period: 30s
+      retries: 3
+volumes:
+  pgdata:
+  analysis:

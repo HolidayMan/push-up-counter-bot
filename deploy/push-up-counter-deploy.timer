@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for push-up counter releases
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=2min
+AccuracySec=15s
+Unit=push-up-counter-deploy.service
+
+[Install]
+WantedBy=timers.target
