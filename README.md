@@ -25,7 +25,7 @@ The date of a set comes from Telegram's original message timestamp in `BOT_TIMEZ
 
 ## Storage and delivery
 
-The worker durably queues messages before advancing the Telegram offset. Each message is credited once. A single background worker downloads and analyzes queued videos while polling continues. Downloaded videos use temporary storage. Confirmed sets include the sender ID, message ID, send timestamp, local date, count and engine decision details. Estimates and unresolved results are recorded separately and add no points. Processing failures are retried up to three times. Outbound replies use a SQLite outbox; an interrupted delivery can repeat a notification without repeating a credit.
+The worker durably queues messages before advancing the Telegram offset. In both private and group mode, a direct video is credited to its sender. A forwarded video is credited to the original sender identified by Telegram, on the date of the original message. Forwards with a hidden sender or a channel/chat origin receive no credit. Confirmations go to the chat where the video was submitted. A single background worker downloads and analyzes queued videos while polling continues. Downloaded videos use temporary storage. The ledger stores the credited user and the submitter separately. Within each ledger, Telegram’s stable media ID detects repeated forwards before download. A SHA-256 digest detects identical video bytes under a different media ID before inference. A re-encoded or edited copy can evade these checks. Estimates and unresolved results are recorded separately and add no points. Processing failures are retried up to three times. Outbound replies use a SQLite outbox; an interrupted delivery can repeat a notification without repeating a credit.
 
 The database, model cache, pairing code, credentials and logs live under `.local/` (override with `BOT_DATA_DIR`). Back up SQLite using its backup API or stop the service before copying the directory. All states for a single deployment must use the same persistent disk.
 
@@ -35,4 +35,4 @@ Stop the private polling worker before starting another instance with the same t
 
 ## Tests
 
-Run `python -m unittest discover -s tests -v`. The tests cover private pairing, group isolation, duplicate delivery, leaderboard ordering, goal changes, missed days, delayed results, daily debt and daylight-saving transitions.
+Run `python -m unittest discover -s tests -v`. The tests cover private pairing, group isolation, forward attribution, media deduplication, leaderboard ordering, goal changes, missed days, delayed results, daily debt and daylight-saving transitions.

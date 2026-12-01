@@ -1,29 +1,37 @@
 """Local long-polling service. Run one instance per bot token."""
 
 import fcntl
+import hashlib
 import json
 import logging
 import os
+import sqlite3
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .handlers import handle
-from .ledger import complete, connect, meta, remember
+from .ledger import complete, connect, meta, remember, reserve_bytes
 from .telegram import Telegram, TelegramError
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("BOT_DATA_DIR", ROOT / ".local")).resolve()
 
 
-def analyze_job(api, job, backend, cache):
+def analyze_job(api, job, backend, cache, database):
     from pushup_counter import count_video
 
     with tempfile.TemporaryDirectory(dir=DATA) as directory:
         path = Path(directory) / "video.mp4"
         api.download(job["file_id"], path)
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        with closing(sqlite3.connect(database)) as db:
+            if existing_result := reserve_bytes(db, job, digest):
+                return existing_result
         result = count_video(path, backend=backend, cache_dir=cache)
         if result.get("technical_errors") and result["status"] != "counted":
             return {"status": "error", "reason": "engine_dependency_or_provider_error"}
@@ -103,7 +111,12 @@ def serve(api, db, mode, group, code, zone, backend):
                 except Exception as exc:
                     logging.warning("Analysis failed: %s", type(exc).__name__)
                     result = {"status": "error", "reason": type(exc).__name__}
-                complete(db, job, result, group if mode == "group" else job["uid"])
+                complete(
+                    db,
+                    job,
+                    result,
+                    group if mode == "group" else int(meta(db, "owner")),
+                )
                 future = None
             if future is None:
                 job = db.execute(
@@ -112,7 +125,12 @@ def serve(api, db, mode, group, code, zone, backend):
                 ).fetchone()
                 if job:
                     future = pool.submit(
-                        analyze_job, api, dict(job), backend, DATA / "judges"
+                        analyze_job,
+                        api,
+                        dict(job),
+                        backend,
+                        DATA / "judges",
+                        DATA / f"{mode}.sqlite3",
                     )
             deliver(api, db)
             offset = (

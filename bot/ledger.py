@@ -24,6 +24,20 @@ def connect(path):
         CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY, payload TEXT NOT NULL,
             ready REAL NOT NULL DEFAULT 0, failed INTEGER DEFAULT 0);
     """)
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(sets)")}
+    with db:
+        for name, kind in (
+            ("submitted_by", "INTEGER"),
+            ("received_at", "INTEGER"),
+            ("origin_kind", "TEXT"),
+            ("file_unique_id", "TEXT"),
+            ("sha256", "TEXT"),
+        ):
+            if name not in columns:
+                db.execute(f"ALTER TABLE sets ADD COLUMN {name} {kind}")
+        for field in ("file_unique_id", "sha256"):
+            db.execute(f"""CREATE UNIQUE INDEX IF NOT EXISTS active_{field} ON sets({field})
+                           WHERE {field} IS NOT NULL AND status IN ('queued','counted','estimated','unresolved')""")
     return db
 
 
@@ -98,12 +112,44 @@ def post(db, chat, text, *, buttons=None, reply=None, topic=None):
     db.execute("INSERT INTO outbox(payload) VALUES (?)", (json.dumps(data),))
 
 
+def reserve_bytes(db, job, digest):
+    """Claim the downloaded bytes before inference, including after a worker restart."""
+    with db:
+        try:
+            db.execute(
+                "UPDATE sets SET sha256=? WHERE mid=? AND status='queued'",
+                (digest, job["mid"]),
+            )
+        except sqlite3.IntegrityError:
+            return {"status": "duplicate"}
+        historic = db.execute(
+            "SELECT reps,detail FROM sets WHERE sha256=? AND status='awaiting_origin'",
+            (digest,),
+        ).fetchone()
+        if historic:
+            if job["origin_kind"] != "forward":
+                return {"status": "needs_origin"}
+            return {
+                **json.loads(historic[1] or "{}"),
+                "status": "counted",
+                "count": historic[0],
+            }
+    return None
+
+
 def complete(db, job, result, chat):
     status = result.get("status")
     reps = result.get("count")
     if status == "counted" and (type(reps) is not int or reps < 0):
         status = "error"
-    if status not in {"counted", "estimated", "unresolved", "error"}:
+    if status not in {
+        "counted",
+        "estimated",
+        "unresolved",
+        "error",
+        "duplicate",
+        "needs_origin",
+    }:
         status = "error"
     with db:
         if status == "error" and job["attempts"] < 2:
@@ -133,7 +179,14 @@ def complete(db, job, result, chat):
             label = {
                 "counted": f"Засчитано отжиманий: {reps}.",
                 "error": "Не удалось обработать видео.",
+                "duplicate": "Этот ролик уже принят. Повторного начисления нет.",
+                "needs_origin": "Этот тестовый ролик ждёт пересылки с видимым автором.",
                 "estimated": f"Предварительная оценка: {result.get('estimate')}. В зачёт не вошла.",
                 "unresolved": "Уверенно посчитать повторы не удалось. В зачёт ничего не добавлено.",
             }[status]
+            if job["origin_kind"] == "forward" and status == "counted":
+                name = db.execute(
+                    "SELECT name FROM people WHERE uid=?", (job["uid"],)
+                ).fetchone()[0]
+                label += f" Участник: {name}."
             post(db, chat, label, reply=job["mid"], topic=job["topic"])

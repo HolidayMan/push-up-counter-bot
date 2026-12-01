@@ -107,20 +107,68 @@ def handle(db, update, *, mode, group, code, zone, username):
             and cmd not in {"/start", "/help", "/menu", "/goal", "/me", "/top"}
         ):
             return
+        received = int(time.time()) if callback else msg["date"]
+        stamp = received
+        topic = msg.get("message_thread_id") if msg.get("is_topic_message") else None
+        submission = video and not callback
+        author = actor
+        origin = msg.get("forward_origin") if submission else None
+        if origin is not None:
+            author = origin.get("sender_user") or {}
+            if (
+                origin.get("type") != "user"
+                or not author.get("id")
+                or author.get("is_bot")
+            ):
+                post(
+                    db,
+                    cid,
+                    "Telegram не указал аккаунт автора этой пересылки. Подход не засчитан.",
+                    reply=msg["message_id"],
+                    topic=topic,
+                )
+                return
+            stamp = origin["date"]
+        day = datetime.fromtimestamp(stamp, zone).date().isoformat()
+        if submission:
+            unique = video.get("file_unique_id")
+            previous = db.execute(
+                """SELECT status FROM sets WHERE
+                (file_unique_id=? OR file_id=?) AND status NOT IN ('error','needs_origin')
+                ORDER BY (status='awaiting_origin') ASC LIMIT 1""",
+                (unique, video["file_id"]),
+            ).fetchone()
+            if previous and (previous["status"] != "awaiting_origin" or not origin):
+                text = (
+                    "Этот тестовый ролик ждёт пересылки с видимым автором."
+                    if previous["status"] == "awaiting_origin"
+                    else "Этот ролик уже принят. Повторного начисления нет."
+                )
+                post(db, cid, text, reply=msg["message_id"], topic=topic)
+                return
         name = " ".join(
-            (actor.get(k) or "").strip() for k in ("first_name", "last_name")
+            (author.get(k) or "").strip() for k in ("first_name", "last_name")
         ).strip()
         db.execute(
             "INSERT OR REPLACE INTO people VALUES(?,?)",
-            (uid, " ".join((name or str(uid)).split())[:100]),
+            (author["id"], " ".join((name or str(author["id"])).split())[:100]),
         )
-        stamp = int(time.time()) if callback else msg["date"]
-        day = datetime.fromtimestamp(stamp, zone).date().isoformat()
-        topic = msg.get("message_thread_id") if msg.get("is_topic_message") else None
-        if video and not callback:
+        if submission:
             db.execute(
-                "INSERT OR IGNORE INTO sets(mid,uid,sent,day,file_id,topic) VALUES(?,?,?,?,?,?)",
-                (msg["message_id"], uid, stamp, day, video["file_id"], topic),
+                """INSERT INTO sets(mid,uid,sent,day,file_id,topic,submitted_by,received_at,
+                          origin_kind,file_unique_id) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    msg["message_id"],
+                    author["id"],
+                    stamp,
+                    day,
+                    video["file_id"],
+                    topic,
+                    uid,
+                    received,
+                    "forward" if origin else "direct",
+                    unique,
+                ),
             )
             post(
                 db,
