@@ -1,9 +1,10 @@
-"""Authenticated, same-origin HTTP service for the Telegram Mini App."""
+"""Authenticated HTTP service for the Telegram Mini App."""
 
 import hashlib
 import hmac
 import json
 import logging
+import os
 import re
 import time
 from contextlib import closing
@@ -19,12 +20,17 @@ from psycopg import sql
 from .ledger import (
     GOAL_TABLES,
     RestQuotaError,
+    RestTrainingConflictError,
+    TrainingAttendanceError,
     connect,
     progress,
     rest_state,
     set_goal,
     set_rest_today,
     set_rest_weekdays,
+    set_training_attendance,
+    set_training_weekdays,
+    training_state,
 )
 from .telegram import TelegramError
 
@@ -35,6 +41,10 @@ STATIC_FILES = {
     "/miniapp.css": ("miniapp.css", "text/css"),
     "/miniapp.js": ("miniapp.js", "text/javascript"),
 }
+PAGES_ORIGIN = "https://holidayman.github.io"
+PAGES_FRONTEND = PAGES_ORIGIN + "/push-up-counter-bot/"
+VIDEO_PATH = re.compile(r"/api/video/([1-9][0-9]{0,15})")
+CORS_HEADERS = {"authorization", "content-type"}
 HISTORY_SIZE = 100
 MAX_INIT_DATA_AGE = 3600
 MAX_VIDEO_BYTES = 20 * 1024 * 1024
@@ -216,15 +226,27 @@ def _history(db, group, uid, start, end, cursor):
     return history, None
 
 
-# Match the effective-dated ledger schedule for historical dates.
-REST_DAY_SQL = sql.SQL(
-    """(EXISTS (SELECT 1 FROM rest_days r WHERE r.uid={uid} AND r.day={day}::text)
-        OR COALESCE((
-            SELECT (EXTRACT(ISODOW FROM {day})::int - 1) = ANY(s.weekdays)
-            FROM rest_schedules s
-            WHERE s.uid={uid} AND s.day<={day}::text ORDER BY s.day DESC LIMIT 1
-        ),false))"""
+# Match the effective-dated ledger schedules for historical dates.
+SCHEDULED_DAY_SQL = sql.SQL(
+    """COALESCE((
+        SELECT (EXTRACT(ISODOW FROM {day})::int - 1) = ANY(s.weekdays)
+        FROM {schedules} s
+        WHERE s.uid={uid} AND s.day<={day}::text ORDER BY s.day DESC LIMIT 1
+    ),false)"""
 )
+
+
+def _rest_day_sql(uid, day):
+    return sql.SQL(
+        """(EXISTS (SELECT 1 FROM rest_days r WHERE r.uid={uid} AND r.day={day}::text)
+            OR {scheduled})"""
+    ).format(
+        uid=uid,
+        day=day,
+        scheduled=SCHEDULED_DAY_SQL.format(
+            schedules=sql.Identifier("rest_schedules"), uid=uid, day=day
+        ),
+    )
 
 
 def _ranking(db, exercise, start, end):
@@ -257,7 +279,7 @@ def _ranking(db, exercise, start, end):
                ORDER BY reps DESC,p.name,p.uid LIMIT 100"""
         ).format(
             goals=sql.Identifier(GOAL_TABLES[exercise]),
-            rest_day=REST_DAY_SQL.format(uid=sql.SQL("g.uid"), day=sql.SQL("d.day")),
+            rest_day=_rest_day_sql(uid=sql.SQL("g.uid"), day=sql.SQL("d.day")),
         ),
         (end, end, exercise, start, end, start, start),
     )
@@ -285,43 +307,65 @@ def _period_progress(db, uid, exercise, start, end):
                        LEAD(day::date,1,%s::date+1) OVER (ORDER BY day) AS to_day
                    FROM {goals} WHERE uid=%s AND day<=%s
                ), activity AS (
-                   SELECT SUM(reps) AS reps FROM credited_sets
-                   WHERE uid=%s AND exercise=%s AND day BETWEEN %s AND %s
+                   SELECT day,SUM(reps) AS reps FROM credited_sets
+                   WHERE uid=%s AND exercise=%s AND day BETWEEN %s AND %s GROUP BY day
+               ), targets AS (
+                   SELECT g.uid,d.day,g.target
+                   FROM spans g
+                   CROSS JOIN LATERAL generate_series(
+                       0, g.to_day-GREATEST(g.from_day,%s::date)-1
+                   ) AS days(offset_days)
+                   CROSS JOIN LATERAL (SELECT g.to_day-1-days.offset_days AS day) d
+                   WHERE g.target>0 AND NOT {rest_day}
+               ), totals AS (
+                   SELECT COALESCE(SUM(target),0) AS target,
+                          COALESCE(SUM(GREATEST(0,target-COALESCE(a.reps,0)))
+                              FILTER (WHERE t.day IS NOT NULL),0)::bigint AS fulfilled_at_training
+                   FROM targets g
+                   LEFT JOIN training_attendance t ON t.uid=g.uid AND t.day=g.day::text
+                   LEFT JOIN activity a ON a.day=t.day
+               ), repetitions AS (
+                   SELECT COALESCE(SUM(reps),0)::bigint AS done FROM activity
                )
-               SELECT COALESCE((SELECT reps FROM activity),0) AS period_done,
-                   COALESCE(SUM(g.target::bigint),0)::bigint AS period_target
-               FROM spans g
-               CROSS JOIN LATERAL generate_series(
-                   0, g.to_day-GREATEST(g.from_day,%s::date)-1
-               ) AS days(offset_days)
-               CROSS JOIN LATERAL (
-                   SELECT g.to_day-1-days.offset_days AS day
-               ) d
-               WHERE g.target>0 AND NOT {rest_day}"""
+               SELECT done AS period_done,target AS period_target,
+                   LEAST(done+fulfilled_at_training,target) AS period_fulfilled
+               FROM totals CROSS JOIN repetitions"""
         ).format(
             goals=sql.Identifier(GOAL_TABLES[exercise]),
-            rest_day=REST_DAY_SQL.format(uid=sql.SQL("g.uid"), day=sql.SQL("d.day")),
+            rest_day=_rest_day_sql(uid=sql.SQL("g.uid"), day=sql.SQL("d.day")),
         ),
         (end, uid, end, uid, exercise, start, end, start),
     ).fetchone()
 
 
-def _period_rest_days(db, uid, start, end):
-    if start == "0001-01-01":
-        return []
-    rows = db.execute(
-        sql.SQL(
-            """SELECT d.day::text AS day
-               FROM (SELECT %s::bigint AS uid,%s::date AS first_day,%s::date AS last_day) u
-               CROSS JOIN LATERAL generate_series(0,u.last_day-u.first_day) AS days(offset_days)
-               CROSS JOIN LATERAL (SELECT u.first_day+days.offset_days AS day) d
-               WHERE {rest_day} ORDER BY d.day"""
-        ).format(
-            rest_day=REST_DAY_SQL.format(uid=sql.SQL("u.uid"), day=sql.SQL("d.day"))
-        ),
-        (uid, start, end),
-    )
-    return [row["day"] for row in rows]
+def _period_calendar(db, uid, start, end):
+    rows = ()
+    if start != "0001-01-01":
+        rows = db.execute(
+            sql.SQL(
+                """SELECT d.day::text AS day,
+                       {rest_day} AS rest, {training_day} AS training,
+                       t.day IS NOT NULL AS attended
+                   FROM (SELECT %s::bigint AS uid,%s::date AS first_day,%s::date AS last_day) u
+                   CROSS JOIN LATERAL generate_series(0,u.last_day-u.first_day) AS days(offset_days)
+                   CROSS JOIN LATERAL (SELECT u.first_day+days.offset_days AS day) d
+                   LEFT JOIN training_attendance t ON t.uid=u.uid AND t.day=d.day::text
+                   ORDER BY d.day"""
+            ).format(
+                rest_day=_rest_day_sql(uid=sql.SQL("u.uid"), day=sql.SQL("d.day")),
+                training_day=SCHEDULED_DAY_SQL.format(
+                    schedules=sql.Identifier("training_schedules"),
+                    uid=sql.SQL("u.uid"),
+                    day=sql.SQL("d.day"),
+                ),
+            ),
+            (uid, start, end),
+        ).fetchall()
+    return {
+        "period_rest_days": [row["day"] for row in rows if row["rest"]],
+        "period_training_days": [row["day"] for row in rows if row["training"]],
+        "period_training_attendance": [row["day"] for row in rows if row["attended"]],
+    }
 
 
 def dashboard(db, group, user, today, query):
@@ -360,7 +404,6 @@ def dashboard(db, group, user, today, query):
             **period,
             done=stats["today"],
             scheduled=scheduled,
-            period_fulfilled=min(period["period_done"], period["period_target"]),
         )
     history, next_history = _history(
         db, group, uid, start, end, query.get("history_before")
@@ -370,8 +413,10 @@ def dashboard(db, group, user, today, query):
                         (SELECT MIN(day) FROM squat_goals),
                         (SELECT MIN(day) FROM rest_days WHERE day<=%s),
                         (SELECT MIN(day) FROM rest_schedules
+                            WHERE day<=%s AND cardinality(weekdays)>0),
+                        (SELECT MIN(day) FROM training_schedules
                             WHERE day<=%s AND cardinality(weekdays)>0)) AS day""",
-        (day, day),
+        (day, day, day),
     ).fetchone()["day"]
     return {
         "day": day,
@@ -382,7 +427,8 @@ def dashboard(db, group, user, today, query):
         "first_day": first_day,
         "exercises": exercises,
         "rest": rest_state(db, uid, day),
-        "period_rest_days": _period_rest_days(db, uid, start, end),
+        "training": training_state(db, uid, day),
+        **_period_calendar(db, uid, start, end),
         "history": history,
         "next_history": next_history,
         "chart": _chart(db, uid, end),
@@ -437,10 +483,46 @@ def save_rest(db, user, day, payload):
             if schedule:
                 return set_rest_weekdays(db, uid, day, weekdays)
             return set_rest_today(db, uid, day)
+    except RestTrainingConflictError:
+        raise RequestError(409, "rest_training_conflict") from None
     except RestQuotaError:
         raise RequestError(409, "rest_quota_reached") from None
     except ValueError:
         raise RequestError(400, "invalid_rest") from None
+
+
+def save_training(db, user, day, payload):
+    if not isinstance(payload, dict):
+        raise RequestError(400, "invalid_training")
+    weekdays = payload.get("weekdays")
+    schedule = payload.keys() == {"weekdays"} and isinstance(weekdays, list)
+    if not schedule and not (
+        payload.keys() == {"attended"} and type(payload["attended"]) is bool
+    ):
+        raise RequestError(400, "invalid_training")
+    uid = user["id"]
+    try:
+        with db.transaction():
+            db.execute(
+                "INSERT INTO people VALUES(%s,%s) ON CONFLICT(uid) DO NOTHING",
+                (uid, _name(user)),
+            )
+            if schedule:
+                return set_training_weekdays(db, uid, day, weekdays)
+            return set_training_attendance(db, uid, day, payload["attended"])
+    except RestTrainingConflictError:
+        raise RequestError(409, "rest_training_conflict") from None
+    except TrainingAttendanceError:
+        raise RequestError(409, "training_attendance_unavailable") from None
+    except ValueError:
+        raise RequestError(400, "invalid_training") from None
+
+
+MUTATIONS = {
+    "/api/goals": (save_goals, "invalid_goal"),
+    "/api/rest": (save_rest, "invalid_rest"),
+    "/api/training": (save_training, "invalid_training"),
+}
 
 
 class MiniAppHandler(BaseHTTPRequestHandler):
@@ -452,15 +534,28 @@ class MiniAppHandler(BaseHTTPRequestHandler):
         # Request lines and headers can contain private Telegram data.
         pass
 
-    def _headers(self, status, length, content_type, *, streaming=False):
+    def _headers(
+        self, status, length, content_type, *, streaming=False, extra_headers=()
+    ):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(length))
+        if self.path.partition("?")[0].startswith("/api/"):
+            vary = "Origin"
+            if self.command == "OPTIONS":
+                vary += (
+                    ", Access-Control-Request-Method, Access-Control-Request-Headers"
+                )
+            self.send_header("Vary", vary)
+            if self.headers.get_all("Origin", []) == [PAGES_ORIGIN]:
+                self.send_header("Access-Control-Allow-Origin", PAGES_ORIGIN)
         if streaming:
             self.send_header("X-Accel-Buffering", "no")
+        for name, value in extra_headers:
+            self.send_header(name, value)
         self.end_headers()
 
     def _send(self, status, body, content_type):
@@ -524,7 +619,20 @@ class MiniAppHandler(BaseHTTPRequestHandler):
 
     def _handle(self):
         path, _, query = self.path.partition("?")
+        if self.command in ("GET", "HEAD") and path == "/healthz":
+            self._json(200, {"status": "ok"})
+            return
         if self.command in ("GET", "HEAD") and path in STATIC_FILES:
+            if self.server.public_frontend:
+                if path not in ("/", "/index.html"):
+                    raise RequestError(404, "not_found")
+                self._headers(
+                    302,
+                    0,
+                    "text/plain",
+                    extra_headers=(("Location", self.server.public_frontend),),
+                )
+                return
             name, content_type = STATIC_FILES[path]
             try:
                 body = (STATIC_ROOT / name).read_bytes()
@@ -533,14 +641,11 @@ class MiniAppHandler(BaseHTTPRequestHandler):
             self._send(200, body, content_type)
             return
         dashboard_request = self.command == "GET" and path == "/api/dashboard"
-        goal_request = self.command == "POST" and path == "/api/goals"
-        rest_request = self.command == "POST" and path == "/api/rest"
+        mutation = MUTATIONS.get(path) if self.command == "POST" else None
         video_request = (
-            re.fullmatch(r"/api/video/([1-9][0-9]{0,15})", path)
-            if self.command == "GET" and not query
-            else None
+            VIDEO_PATH.fullmatch(path) if self.command == "GET" and not query else None
         )
-        if not (dashboard_request or goal_request or rest_request or video_request):
+        if not (dashboard_request or mutation or video_request):
             raise RequestError(404, "not_found")
         auth = self.headers.get_all("Authorization", [])
         if len(auth) != 1:
@@ -555,13 +660,11 @@ class MiniAppHandler(BaseHTTPRequestHandler):
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 result = dashboard(db, self.server.group, user, today, _query(query))
         else:
+            save, invalid = mutation
             if query:
-                raise RequestError(
-                    400, "invalid_rest" if rest_request else "invalid_goal"
-                )
+                raise RequestError(400, invalid)
             payload = self._body()
             with closing(self.server.connect_db()) as db:
-                save = save_rest if rest_request else save_goals
                 result = save(db, user, today.isoformat(), payload)
         if dashboard_request:
             result["timezone"] = self.server.zone.key
@@ -582,13 +685,46 @@ class MiniAppHandler(BaseHTTPRequestHandler):
 
     do_HEAD = do_POST = do_GET
 
+    def do_OPTIONS(self):
+        path, _, _ = self.path.partition("?")
+        if path in MUTATIONS:
+            method = "POST"
+        elif path == "/api/dashboard" or VIDEO_PATH.fullmatch(path):
+            method = "GET"
+        else:
+            self._json(404, {"error": "not_found"})
+            return
+        requested = self.headers.get("Access-Control-Request-Headers", "")
+        requested = (
+            {name.strip().lower() for name in requested.split(",")}
+            if requested
+            else set()
+        )
+        if (
+            self.headers.get_all("Origin", []) != [PAGES_ORIGIN]
+            or self.headers.get_all("Access-Control-Request-Method", []) != [method]
+            or not requested <= CORS_HEADERS
+        ):
+            self._json(403, {"error": "cors_preflight_denied"})
+            return
+        self._headers(
+            204,
+            0,
+            "text/plain",
+            extra_headers=(
+                ("Access-Control-Allow-Methods", method),
+                ("Access-Control-Allow-Headers", "Authorization, Content-Type"),
+            ),
+        )
+
 
 class MiniAppServer(ThreadingHTTPServer):
-    def __init__(self, address, api, group, zone, connect_db):
+    def __init__(self, address, api, group, zone, connect_db, public_frontend):
         self.api = api
         self.group = group
         self.zone = zone
         self.connect_db = connect_db
+        self.public_frontend = public_frontend
         self._slots = BoundedSemaphore(16)
         self.video_slots = BoundedSemaphore(3)
         super().__init__(address, MiniAppHandler)
@@ -614,6 +750,9 @@ class MiniAppServer(ThreadingHTTPServer):
 
 
 def start_web(api, group, zone, *, port, host="0.0.0.0", connect_db=connect):
-    server = MiniAppServer((host, port), api, group, zone, connect_db)
+    public_frontend = os.getenv("MINIAPP_PUBLIC_FRONTEND", "").strip()
+    if public_frontend and public_frontend != PAGES_FRONTEND:
+        raise ValueError("Invalid MINIAPP_PUBLIC_FRONTEND")
+    server = MiniAppServer((host, port), api, group, zone, connect_db, public_frontend)
     Thread(target=server.serve_forever, name="mini-app", daemon=True).start()
     return server

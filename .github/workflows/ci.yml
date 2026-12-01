@@ -57,19 +57,24 @@ jobs:
           fi
 
   deploy:
-    name: Deploy to Hetzner
+    name: Deploy to Hetzner and Pages
     needs: release
     if: >-
       ${{ !cancelled() && github.ref == 'refs/heads/main' &&
           (github.event_name == 'workflow_dispatch' || needs.release.result == 'success') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment: production
     concurrency:
       group: hetzner-production
       cancel-in-progress: false
     steps:
       - name: Deploy the release
+        id: server
         shell: bash
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -88,10 +93,69 @@ jobs:
               echo 'Enter a release tag in the form v<number>.' >&2
               exit 2
             fi
-            request="manual $REQUESTED_VERSION"
+            version="$REQUESTED_VERSION"
+            request="manual $version"
           else
-            request="auto v$GITHUB_RUN_NUMBER $GITHUB_SHA"
+            version="v$GITHUB_RUN_NUMBER"
+            request="auto $version $GITHUB_SHA"
           fi
           printf '%s\n' "$request" | ssh -T -o BatchMode=yes -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$sshdir/known_hosts" \
-            -o ConnectTimeout=20 -o ServerAliveInterval=20 -i "$sshdir/key" "pushup-deploy@$DEPLOY_HOST"
+            -o ConnectTimeout=20 -o ServerAliveInterval=20 -i "$sshdir/key" "pushup-deploy@$DEPLOY_HOST" |
+            tee "$sshdir/receipt"
+          if grep -Fqx 'This revision is no longer the head of main. Skipping deployment.' "$sshdir/receipt"; then
+            exit 0
+          fi
+          revision=$(sed -nE "s/^Deploying release $version \\(([0-9a-f]{40})\\)\\.$/\\1/p" "$sshdir/receipt")
+          if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "The backend did not confirm the deployed revision." >&2
+            exit 1
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Check out the deployed revision
+        if: steps.server.outputs.revision != ''
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ steps.server.outputs.revision }}
+          persist-credentials: false
+      - name: Prepare the Pages artifact
+        id: frontend
+        if: steps.server.outputs.revision != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f bot/static/miniapp.js ]] && grep -Fq 'const pagesFrontend = ' bot/static/miniapp.js; then
+            echo "path=bot/static" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          site=$(mktemp -d)
+          echo "path=$site" >> "$GITHUB_OUTPUT"
+          if [[ -f bot/static/index.html ]]; then
+            cat > "$site/index.html" <<'HTML'
+          <!doctype html>
+          <html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>REPS</title><p><a id="open" href="https://reps.let45fc.com/">Открыть REPS</a></p>
+          <script>
+            const url = "https://reps.let45fc.com/" + window.location.hash;
+            document.querySelector("#open").href = url;
+            window.location.replace(url);
+          </script></html>
+          HTML
+          else
+            cat > "$site/index.html" <<'HTML'
+          <!doctype html>
+          <html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>REPS</title><p>Дневник временно недоступен. <a href="https://t.me/pushups_count_bot">Открыть бота в Telegram</a></p></html>
+          HTML
+          fi
+      - name: Configure GitHub Pages
+        if: steps.frontend.outputs.path != ''
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b
+      - name: Upload the frontend artifact
+        if: steps.frontend.outputs.path != ''
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
+        with:
+          path: ${{ steps.frontend.outputs.path }}
+      - name: Publish the frontend
+        if: steps.frontend.outputs.path != ''
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e

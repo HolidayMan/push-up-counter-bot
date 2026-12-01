@@ -45,3 +45,17 @@ The bot SHALL provide a REPS launch link in group menu replies when the Mini App
 
 - **WHEN** a member requests the menu in the configured group before Telegram reports an enabled Main Mini App
 - **THEN** the Open REPS button links to `https://t.me/{bot_username}?start=reps` so the member can open REPS from the bot's private chat.
+
+### Requirement: Host the public interface separately
+
+The production Mini App SHALL serve its browser assets from the repository's GitHub Pages project URL and access group data through the authenticated Hetzner API.
+
+#### Scenario: An anonymous visitor opens the Pages URL
+
+- **WHEN** a visitor opens the public frontend without a fresh signed Telegram launch
+- **THEN** group data and recordings remain inaccessible.
+
+#### Scenario: A group member launches REPS
+
+- **WHEN** a Telegram member opens the Pages frontend with valid launch data
+- **THEN** the browser can access the approved API origin for stats, personal settings and on-demand playback.

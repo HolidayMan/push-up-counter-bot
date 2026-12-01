@@ -38,6 +38,7 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_VISION_MODEL: ${OPENAI_VISION_MODEL:-}
       MINIAPP_URL: ${MINIAPP_URL:-}
+      MINIAPP_PUBLIC_FRONTEND: ${MINIAPP_PUBLIC_FRONTEND:-}
       OMP_NUM_THREADS: 2
       OPENBLAS_NUM_THREADS: 1
     volumes:
@@ -51,7 +52,7 @@ services:
           import os, time, urllib.request
           assert time.time() - os.stat('/tmp/pushups-last-poll').st_mtime < 120
           if os.environ.get('MINIAPP_URL'):
-              with urllib.request.urlopen('http://127.0.0.1:18765/', timeout=2) as response:
+              with urllib.request.urlopen('http://127.0.0.1:18765/healthz', timeout=2) as response:
                   assert response.status == 200
       interval: 15s
       timeout: 3s
