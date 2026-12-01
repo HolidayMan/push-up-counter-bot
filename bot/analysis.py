@@ -5,15 +5,45 @@ import os
 import subprocess
 from collections import Counter
 
+from bot.squats import classify_squats
+
 DEFAULT_VISION_MODEL = "gpt-6.1-terra"
 
 
 def best_effort_count(path, backend, cache):
     from pushup_counter import count_video
 
+    def pushup_result(result):
+        if result["status"] in {"counted", "estimated"}:
+            return dict(result, exercise="pushup")
+        return result
+
+    try:
+        squat = classify_squats(path)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        logging.warning("Squat pose analysis unavailable: %s", type(exc).__name__)
+        squat = None
+
+    if squat is not None and squat["status"] == "estimated" and squat["estimate"] > 1:
+        return squat
     local = count_video(path, backend="offline", cache_dir=cache)
+    if squat is not None:
+        if local["status"] == "counted" and local["count"] >= 2:
+            if squat["status"] == "estimated":
+                # A single squat-like movement can be setup for a push-up set.
+                return pushup_result(local)
+
+            intervals = squat.get("candidate_squat_intervals_s", [])
+            ends = local.get("end_times_s", [])
+            if intervals and all(
+                any(start < end <= stop for end in ends) for start, stop in intervals
+            ):
+                # A rotating push-up can resemble a squat from one angle.
+                # Independent confirmation in the same interval resolves it.
+                return pushup_result(local)
+        return squat
     if local["status"] == "counted":
-        return local
+        return pushup_result(local)
 
     fallback = local
     if backend == "api":
@@ -34,11 +64,11 @@ def best_effort_count(path, backend, cache):
                 reviewed["status"] == "estimated"
                 and not reviewed.get("technical_errors")
             ):
-                return reviewed
+                return pushup_result(reviewed)
             fallback = reviewed
 
     if local["status"] == "error" and not local.get("evidence"):
-        return fallback
+        return pushup_result(fallback)
     readings = [local] if local["status"] == "estimated" else []
     if not readings and fallback["status"] == "estimated":
         readings.append(fallback)
@@ -83,7 +113,7 @@ def best_effort_count(path, backend, cache):
     if not readings:
         if fallback.get("technical_errors"):
             return {"status": "error", "reason": "engine_dependency_or_provider_error"}
-        return fallback
+        return pushup_result(fallback)
 
     def number(reading):
         return (
@@ -97,5 +127,10 @@ def best_effort_count(path, backend, cache):
     chosen = min(counts, key=lambda n: (-frequency[n], sum(abs(n - v) for v in counts)))
     best = next(reading for reading in readings if number(reading) == chosen)
     return dict(
-        best, status="estimated", count=None, estimate=chosen, sample_counts=counts
+        best,
+        status="estimated",
+        exercise="pushup",
+        count=None,
+        estimate=chosen,
+        sample_counts=counts,
     )

@@ -1,6 +1,6 @@
 # Push-up Counter Bot
 
-A Telegram group bot that counts push-ups in video notes and regular videos. The bot imports the pinned [Push-up Counter Engine](https://github.com/HolidayMan/push-up-counter-engine) and runs it in a background thread in the same Python process. Docker Compose runs this application and PostgreSQL 17 on one host. The bot uses long polling. Neither container needs a public port.
+A Telegram group bot that counts push-ups and squats in video notes and regular videos. The bot imports the pinned [Push-up Counter Engine](https://github.com/HolidayMan/push-up-counter-engine) and runs it in a background thread in the same Python process. Docker Compose runs this application and PostgreSQL 17 on one host. The bot uses long polling. Neither container needs a public port.
 
 ## Group setup
 
@@ -12,16 +12,20 @@ A Telegram group bot that counts push-ups in video notes and regular videos. The
 | Command | Result |
 |---|---|
 | `/start`, `/help`, `/menu` | Show controls and usage. |
-| `/goal 100` | Set a personal daily target. The first target starts today. Changes start tomorrow. |
+| `/goal 100` | Set a personal daily push-up target. The first target starts today. Changes start tomorrow. |
+| `/goal pushup 50 squat 100` | Set both targets in one command. Each exercise has its own effective date and debt. |
+| `/goal pushup 0 squat 100` | Switch to a squat goal. Past push-up debt can still be repaid. |
 | `/me` | Show today's credited reps, remaining goal, overdue reps and lifetime total. |
 | `/top` | Rank participants by lifetime credited reps and show today's remaining reps and overdue reps separately. |
 | `/daily` | Rank participants by today's credited reps and show reps remaining toward the current daily goal. |
+
+Use `/goal squat 100` to change only the squat target. Use `/daily squat` or `/top squat` for squat rankings. The exercise buttons switch tables.
 
 ## Counting and storage
 
 A direct video is credited to its sender. A forwarded video is credited to the original Telegram user on the date of the original message. Forwards with a hidden user or a channel as the source receive no credit. Identical Telegram media IDs and identical video bytes are recognized as duplicates. Edited or re-encoded copies can evade those checks.
 
-The bot edits its counting reply with the result. Both confirmed counts and labelled estimates contribute once to goals and rankings. The bot tries pose and motion locally first. If they disagree, the API backend reviews selected frames. If a usable visual decision is unavailable, the bot tries two additional local frame samplings at 11 and 13 fps. It chooses the most frequent measured count, breaking ties by distance to the other counts. These repeated measurements are estimates. Unreadable footage or a clip with no measurable exercise receives no invented score. Daily balances use `BOT_TIMEZONE` (default `Europe/Warsaw`). With a target of 100 and totals of 40, 130 and 130, the closing debt is 60, 30 and 0. Extra reps pay down existing debt and do not offset future goals.
+The bot edits its counting reply with the result. Both confirmed counts and labelled estimates contribute once to goals and rankings. The bot checks for squat movement before running the push-up engine. It records each recognized set against its exercise even when the participant has no goal for it. For push-ups it tries pose and motion locally first. If they disagree, the API backend reviews selected frames. If a usable visual decision is unavailable, the bot tries two additional local frame samplings at 11 and 13 fps. It chooses the most frequent measured count, breaking ties by distance to the other counts. These repeated measurements are estimates. Unreadable footage or a clip with no measurable exercise receives no invented score. Daily balances use `BOT_TIMEZONE` (default `Europe/Warsaw`). With a target of 100 and totals of 40, 130 and 130, the closing debt is 60, 30 and 0. Extra reps pay down existing debt and do not offset future goals.
 
 PostgreSQL holds the ledger, goals, polling offset and outbound reply queue on the named volume `pgdata`. The `analysis` volume holds the private engine cache. Downloads use temporary storage. The worker retries technical failures and resumes queued work after a restart. A notification can repeat if Telegram accepts a send immediately before the process loses its response. A database uniqueness constraint prevents double credit.
 

@@ -1,13 +1,70 @@
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import call, patch
 
 from bot.analysis import best_effort_count
+from bot.squats import LegPose, squat_events
 
 
 class ReviewTest(unittest.TestCase):
+    def setUp(self):
+        self.classify = self.enterContext(
+            patch("bot.analysis.classify_squats", return_value=None)
+        )
+
+    def test_squat_uses_local_pose_estimate_without_pushup_engine(self):
+        result = {
+            "status": "estimated",
+            "exercise": "squat",
+            "count": None,
+            "estimate": 20,
+        }
+        self.classify.return_value = result
+        with patch("pushup_counter.count_video") as count:
+            self.assertEqual(
+                best_effort_count(Path("video.mp4"), "api", Path("cache")), result
+            )
+        count.assert_not_called()
+
+    def test_confirmed_pushup_set_wins_over_isolated_squat_like_setup(self):
+        self.classify.return_value = {
+            "status": "estimated",
+            "exercise": "squat",
+            "estimate": 1,
+        }
+        pushups = {"status": "counted", "count": 26}
+        with patch("pushup_counter.count_video", return_value=pushups):
+            result = best_effort_count(Path("video.mp4"), "offline", Path("cache"))
+        self.assertEqual(result, dict(pushups, exercise="pushup"))
+
+    def test_confirmed_pushups_win_over_overlapping_squat_candidates(self):
+        pushups = {"status": "counted", "count": 3, "end_times_s": [2, 4, 6]}
+        overlapping = {
+            "status": "unresolved",
+            "reason": "mixed_exercises",
+            "candidate_squat_intervals_s": [(0.5, 2), (3, 5)],
+        }
+        self.classify.return_value = overlapping
+        with patch("pushup_counter.count_video", return_value=pushups):
+            result = best_effort_count(Path("video.mp4"), "offline", Path("cache"))
+        self.assertEqual(result, dict(pushups, exercise="pushup"))
+
+    def test_mixed_exercise_stays_unresolved(self):
+        result = {
+            "status": "unresolved",
+            "reason": "mixed_exercises",
+            "candidate_squat_intervals_s": [(0, 1), (2, 3)],
+        }
+        self.classify.return_value = result
+        pushups = {"status": "counted", "count": 4, "end_times_s": [5, 6, 7, 8]}
+        with patch("pushup_counter.count_video", return_value=pushups):
+            self.assertEqual(
+                best_effort_count(Path("video.mp4"), "offline", Path("cache")), result
+            )
+
     def run_readings(self, readings):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -25,13 +82,17 @@ class ReviewTest(unittest.TestCase):
     def test_api_only_on_disagreement(self):
         counted = {"status": "counted", "count": 44}
         estimated = {"status": "estimated", "estimate": 42}
-        self.assertEqual(self.run_readings([counted]), (counted, ["offline"], 0))
         self.assertEqual(
-            self.run_readings([estimated, counted]), (counted, ["offline", "api"], 0)
+            self.run_readings([counted]),
+            (dict(counted, exercise="pushup"), ["offline"], 0),
+        )
+        self.assertEqual(
+            self.run_readings([estimated, counted]),
+            (dict(counted, exercise="pushup"), ["offline", "api"], 0),
         )
         self.assertEqual(
             self.run_readings([estimated, estimated]),
-            (estimated, ["offline", "api"], 0),
+            (dict(estimated, exercise="pushup"), ["offline", "api"], 0),
         )
 
     def test_paid_review_uses_configured_or_default_model(self):
@@ -51,7 +112,10 @@ class ReviewTest(unittest.TestCase):
                     "pushup_counter.count_video", side_effect=[local, reviewed]
                 ) as count,
             ):
-                self.assertEqual(best_effort_count(path, "api", cache), reviewed)
+                self.assertEqual(
+                    best_effort_count(path, "api", cache),
+                    dict(reviewed, exercise="pushup"),
+                )
                 self.assertEqual(
                     count.call_args_list,
                     [
@@ -105,3 +169,47 @@ class ReviewTest(unittest.TestCase):
             self.run_readings([{"status": "estimated", "estimate": 4}, other]),
             (other, ["offline", "api"], 0),
         )
+
+
+class SquatCyclesTest(unittest.TestCase):
+    top = LegPose(170, 175, 0.39, 0.40, (0.50, 0.90), True)
+    transition = LegPose(135, 142, 0.35, 0.41, (0.50, 0.90), True)
+    bottom = LegPose(92, 170, 0.23, 0.40, (0.50, 0.90), True)
+    cycle = (top, transition, bottom, transition, top)
+
+    def test_counts_frontal_depth_and_deduplicates_leg_tracks(self):
+        poses = [(leg, leg) for leg in self.cycle * 2]
+        self.assertEqual(squat_events(poses, 8), [0.5, 1.125])
+
+    def test_accepts_occluded_far_leg_when_near_leg_is_visible(self):
+        poses = [(leg, None) for leg in self.cycle]
+        self.assertEqual(squat_events(poses, 8), [0.5])
+
+    def test_rejects_lunge_with_stepping_opposite_foot(self):
+        poses = [
+            (leg, leg if leg is self.top else replace(leg, foot=(0.25, 0.90)))
+            for leg in self.cycle
+        ]
+        self.assertEqual(squat_events(poses, 8), [])
+
+    def test_isolated_ankle_jump_does_not_hide_a_complete_cycle(self):
+        poses = [
+            (replace(leg, foot=(0.25, 0.90)) if leg is self.bottom else leg, None)
+            for leg in self.cycle
+        ]
+        self.assertEqual(squat_events(poses, 8), [0.5])
+
+    def test_verifies_the_return_to_standing_after_a_mistracked_frame(self):
+        unreliable_stand = replace(self.top, height=0.30, leg_length=0.36)
+        poses = [(leg, None) for leg in (*self.cycle[:-1], unreliable_stand, self.top)]
+        self.assertEqual(squat_events(poses, 8), [0.625])
+
+    def test_rejects_partial_and_missing_cycles(self):
+        for poses in (
+            self.cycle[:-1],
+            self.cycle[1:],
+            [self.top, self.bottom, *([None] * 4), self.top],
+            [self.top, self.transition, self.transition, self.transition, self.top],
+        ):
+            with self.subTest(poses=poses):
+                self.assertEqual(squat_events([(leg, leg) for leg in poses], 8), [])
