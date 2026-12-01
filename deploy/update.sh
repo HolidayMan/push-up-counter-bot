@@ -4,13 +4,8 @@ set -eu
 umask 022
 base=/opt/push-up-counter-bot
 cd "$base/app"
-exec 9>"$base/update.lock"
-flock -n 9 || exit 0
-git fetch -q origin main
+revision=$(git rev-parse HEAD)
 previous=$(cat "$base/running-revision" 2>/dev/null || true)
-revision=$(git rev-parse FETCH_HEAD)
-[ "$previous" != "$revision" ] || exit 0
-git checkout -q --detach "$revision"
 export BOT_REVISION="$revision"
 compose() { docker compose --env-file "$base/.env" "$@"; }
 compose build bot

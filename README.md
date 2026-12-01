@@ -26,23 +26,17 @@ PostgreSQL holds the ledger, goals, polling offset and outbound reply queue on t
 
 ## Automatic deployment on Linux
 
-The included systemd timer checks public `main` every two minutes. It builds the app on the host, runs a pose-model smoke test during the build and runs the integration suite in disposable schemas in the PostgreSQL maintenance database. It activates the candidate after tests pass, waits for successful Telegram polling, and restores the previous app revision if startup fails. Deployments reuse the same database volume. Keep schema changes backward-compatible with the preceding release.
+GitHub Actions runs the `Tests` job for pull requests targeting `main` and for pushes to `main`. It builds the app image, exercises the Linux pose model and runs the integration tests against a temporary PostgreSQL 17 container. A successful push build can deploy to the `production` environment. Pull requests use dummy configuration and have no deployment step. Branch protection can require the `Tests` check.
 
-On a host with Git, Docker Compose, systemd and flock installed:
+The deployment job sends the tested commit SHA through a dedicated SSH identity. The receiver accepts only the current head of public `main`. It serializes deployments, builds from the verified revision, runs the database tests and waits for successful Telegram polling. If the candidate fails to start, it restores the prior app revision. Deployments reuse the same database volume. Keep schema changes backward-compatible with the preceding release.
 
-```sh
-install -d -m 700 /opt/push-up-counter-bot
-cd /opt/push-up-counter-bot
-git clone https://github.com/HolidayMan/push-up-counter-bot.git app
-install -m 600 app/.env.example .env
-# Fill in .env before starting the deployment.
-install -m 644 app/deploy/push-up-counter-deploy.{service,timer} /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now push-up-counter-deploy.timer
-systemctl start push-up-counter-deploy.service
-```
+On a host with Git, Docker Compose, OpenSSH, sudo and flock installed:
 
-Check releases with `journalctl -u push-up-counter-deploy.service` and `cat /opt/push-up-counter-bot/running-revision`. To inspect the running stack, use `docker compose --env-file ../.env ps` in the app checkout. After changing credentials or the backend, run `BOT_REVISION=$(cat ../running-revision) docker compose --env-file ../.env up -d --no-build --wait bot` there. Use PostgreSQL's `pg_dump` to back up the ledger.
+1. Clone this repository to `/opt/push-up-counter-bot/app`. Store the populated `.env` in the parent directory with mode 600.
+2. Install `deploy/receive-release.sh` as `/usr/local/sbin/pushup-counter-release`, owned by root and executable. Create a dedicated `pushup-deploy` user. Give it a dedicated SSH public key with the authorized_keys options `restrict,command="sudo -n /usr/local/sbin/pushup-counter-release"`. Its only sudoers entry is `pushup-deploy ALL=(root) NOPASSWD: /usr/local/sbin/pushup-counter-release ""`.
+3. Configure the GitHub `production` environment to accept only the `main` branch. Set environment secrets `DEPLOY_HOST`, `DEPLOY_KEY` (the dedicated private key) and `DEPLOY_KNOWN_HOSTS` (the matching host and verified SSH host public key). The bot token, API key and database password stay on the server.
+
+Deployment logs are in GitHub Actions. The last successful revision is in `/opt/push-up-counter-bot/running-revision`. To inspect the running stack, use `docker compose --env-file ../.env ps` in the app checkout. After changing credentials or the backend, run `BOT_REVISION=$(cat ../running-revision) docker compose --env-file ../.env up -d --no-build --wait bot` there. Use PostgreSQL's `pg_dump` to back up the ledger.
 
 ## Local development
 
