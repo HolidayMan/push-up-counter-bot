@@ -65,6 +65,20 @@ class ReviewTest(unittest.TestCase):
                 best_effort_count(Path("video.mp4"), "offline", Path("cache")), result
             )
 
+    def run_readings(self, readings):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            with (
+                patch("pushup_counter.count_video", side_effect=readings) as count,
+                patch("bot.analysis.subprocess.run") as sample,
+            ):
+                result = best_effort_count(root / "video.mp4", "api", root)
+        return (
+            result,
+            [c.kwargs["backend"] for c in count.call_args_list],
+            sample.call_count,
+        )
+
     def test_api_only_on_disagreement(self):
         counted = {"status": "counted", "count": 44}
         estimated = {"status": "estimated", "estimate": 42}

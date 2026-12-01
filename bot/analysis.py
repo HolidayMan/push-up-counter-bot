@@ -24,18 +24,26 @@ def best_effort_count(path, backend, cache):
         logging.warning("Squat pose analysis unavailable: %s", type(exc).__name__)
         squat = None
 
-    # A single squat-like movement can be a setup for a push-up set.
-    # Require the established push-up engine's confirmed count to override it.
-    if (
-        squat is not None
-        and squat.get("estimate", squat.get("candidate_squat_count")) != 1
-    ):
+    if squat is not None and squat["status"] == "estimated" and squat["estimate"] > 1:
         return squat
     local = count_video(path, backend="offline", cache_dir=cache)
-    if local["status"] == "counted" and (squat is None or local["count"] >= 2):
-        return pushup_result(local)
     if squat is not None:
+        if local["status"] == "counted" and local["count"] >= 2:
+            if squat["status"] == "estimated":
+                # A single squat-like movement can be setup for a push-up set.
+                return pushup_result(local)
+
+            intervals = squat.get("candidate_squat_intervals_s", [])
+            ends = local.get("end_times_s", [])
+            if intervals and all(
+                any(start < end <= stop for end in ends) for start, stop in intervals
+            ):
+                # A rotating push-up can resemble a squat from one angle.
+                # Independent confirmation in the same interval resolves it.
+                return pushup_result(local)
         return squat
+    if local["status"] == "counted":
+        return pushup_result(local)
 
     fallback = local
     if backend == "api":
