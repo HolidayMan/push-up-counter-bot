@@ -65,19 +65,67 @@ class ReviewTest(unittest.TestCase):
                 best_effort_count(Path("video.mp4"), "offline", Path("cache")), result
             )
 
-    def run_readings(self, readings):
+    def run_readings(self, readings, backend="api"):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             with (
                 patch("pushup_counter.count_video", side_effect=readings) as count,
                 patch("bot.analysis.subprocess.run") as sample,
             ):
-                result = best_effort_count(root / "video.mp4", "api", root)
+                result = best_effort_count(root / "video.mp4", backend, root)
         return (
             result,
             [c.kwargs["backend"] for c in count.call_args_list],
             sample.call_count,
         )
+
+    def test_sustained_overlapping_pushups_use_normal_review_and_sampling(self):
+        ends = list(range(2, 31))
+        local = {
+            "status": "estimated",
+            "estimate": len(ends),
+            "end_times_s": ends,
+            "evidence": {
+                "pose": {"end_times_s": [end + 0.125 for end in ends] + [31]},
+                "motion": {"end_times_s": ends},
+            },
+        }
+        self.classify.return_value = {
+            "status": "unresolved",
+            "reason": "mixed_exercises",
+            "candidate_squat_intervals_s": [(3.5, 29.5)],
+        }
+        reviewed = {"status": "counted", "count": len(ends)}
+        self.assertEqual(
+            self.run_readings([local, reviewed]),
+            (dict(reviewed, exercise="pushup"), ["offline", "api"], 0),
+        )
+        result, backends, samples = self.run_readings([local] * 3, "offline")
+        self.assertEqual((backends, samples), (["offline"] * 3, 2))
+        self.assertEqual(
+            (result["status"], result["exercise"], result["estimate"]),
+            ("estimated", "pushup", len(ends)),
+        )
+
+    def test_estimated_pushups_preserve_separate_or_sparse_squat_signals(self):
+        local = {
+            "status": "estimated",
+            "estimate": 7,
+            "end_times_s": [2, 3, 4, 5, 6, 12, 14],
+            "evidence": {
+                "pose": {"end_times_s": [2, 3, 4, 5, 6, 12, 13]},
+                "motion": {"end_times_s": [2, 3, 4, 5, 6, 12, 14]},
+            },
+        }
+        for intervals in ([(9, 15)], [(1, 7), (15, 17)], []):
+            with self.subTest(intervals=intervals):
+                mixed = {
+                    "status": "unresolved",
+                    "reason": "mixed_exercises",
+                    "candidate_squat_intervals_s": intervals,
+                }
+                self.classify.return_value = mixed
+                self.assertEqual(self.run_readings([local]), (mixed, ["offline"], 0))
 
     def test_api_only_on_disagreement(self):
         counted = {"status": "counted", "count": 44}
