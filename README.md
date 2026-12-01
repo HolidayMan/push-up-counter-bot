@@ -38,6 +38,30 @@ On a host with Git, Docker Compose, OpenSSH, sudo and flock installed:
 
 Deployment logs are in GitHub Actions. The last successful revision is in `/opt/push-up-counter-bot/running-revision`. To inspect the running stack, use `docker compose --env-file ../.env ps` in the app checkout. After changing credentials or the backend, run `BOT_REVISION=$(cat ../running-revision) docker compose --env-file ../.env up -d --no-build --wait bot` there. Use PostgreSQL's `pg_dump` to back up the ledger.
 
-## Local development
+## Develop with your own Telegram bot
 
-Install Python 3.12, FFmpeg and the packages in `requirements.txt`. Set `TEST_DATABASE_URL` to a development PostgreSQL database whose user can create schemas and run `python -m unittest discover -s tests -v`. Each test creates and removes its own schema. The suite covers group isolation, attribution, duplicate delivery, status edits, restarts, goals, ranking, debt and daylight-saving transitions.
+Install Docker with Compose v2 and start the Docker engine. From a clean checkout, run `./dev test` to build the Linux application and run the integration suite in disposable PostgreSQL schemas. This command works without a Telegram account, bot token or API credits.
+
+For an interactive trial:
+
+1. Create a separate bot with [BotFather](https://t.me/BotFather) and add it to a group you control. Enable access to ordinary messages as described under Group setup. Each bot token can have one polling process.
+2. Run `./dev init`. It generates a local database password and writes a private, Git-ignored `.env.dev`. Enter your bot's token and signed group ID there. For a private supergroup link of the form `https://t.me/c/1234567890/42`, the Bot API chat ID is `-1001234567890`. The final path component identifies the message.
+3. Run `./dev up`. This builds the app from your checkout and starts the `push-up-counter-dev` Compose project with its own PostgreSQL and cache volumes. The default development backend runs on CPU. To exercise visual review, put your own API key and `COUNTER_BACKEND=api` in `.env.dev` and run `./dev up` again.
+4. Send `/goal 10` in your group, then submit a short video note. Check the edited result with `/me` and `/top`. Forward the same video again to exercise duplicate detection.
+5. Use `./dev logs` for the bot's logs and `./dev up` to rebuild after a code change. `./dev down` stops the local project and preserves its data.
+
+## Contributor checks and specifications
+
+Install Python 3.12, Node.js 22 and Git. Install the development tools and the Git hook once per clone:
+
+```sh
+pipx install pre-commit==4.7.0
+npm install --global @fission-ai/openspec@1.5.0
+pre-commit install
+pre-commit run --all-files
+openspec validate --all --strict
+```
+
+The hooks check Python formatting and lint, YAML, conflict markers, private-key files and the OpenSpec requirements. GitHub Actions runs the same hooks and `./dev test`. For native Python debugging, install FFmpeg and `requirements.txt`, point `TEST_DATABASE_URL` at a development PostgreSQL database whose user can create schemas, and run `python -m unittest discover -s tests -v`.
+
+Read [AGENTS.md](AGENTS.md) for the change workflow and [openspec/specs](openspec/specs) for accepted behavior.

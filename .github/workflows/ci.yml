@@ -12,21 +12,17 @@ jobs:
     name: Tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      TELEGRAM_BOT_TOKEN: ci-placeholder
-      POSTGRES_PASSWORD: ci-ephemeral-password
-      GROUP_CHAT_ID: "-42"
-      COUNTER_BACKEND: offline
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - run: docker compose build bot
-      - run: docker compose up -d --wait db
-      - name: Run integration tests against PostgreSQL
-        run: docker compose run --rm --no-deps -T -e TEST_DATABASE_URL=dbname=postgres bot python -m unittest discover -s /checks -v
-      - if: always()
-        run: docker compose down -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - name: Check code and specifications
+        run: pipx run --spec pre-commit==4.7.0 pre-commit run --all-files
+      - name: Run Docker and PostgreSQL integration tests
+        run: ./dev test
 
   deploy:
     name: Deploy to Hetzner

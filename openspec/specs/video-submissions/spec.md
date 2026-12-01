@@ -1,0 +1,44 @@
+# Video submissions
+
+## Purpose
+
+Record confirmed push-ups from Telegram videos under the correct participant and calendar day.
+
+## Requirements
+
+### Requirement: Attribute group submissions
+
+The bot SHALL accept video notes and regular videos in the configured group. It SHALL use the sender of a direct video or the identifiable original Telegram user of a forward, and the original message date in the configured timezone.
+
+#### Scenario: Another participant forwards a set
+
+- **WHEN** Alex forwards a video Sam originally sent yesterday
+- **THEN** the bot credits the confirmed count to Sam for yesterday and replies in the submission chat.
+
+#### Scenario: The author is hidden
+
+- **WHEN** Telegram identifies only a hidden name or a channel as the origin
+- **THEN** the bot explains the missing attribution and awards zero reps.
+
+#### Scenario: A video arrives in another chat
+
+- **WHEN** a private chat or another group sends a video
+- **THEN** the bot ignores it.
+
+### Requirement: Credit a recorded set once
+
+The ledger SHALL prevent repeat credit from redelivered updates, forwarded copies with the same Telegram media ID and identical downloaded bytes.
+
+#### Scenario: A file is uploaded under another ID
+
+- **WHEN** a new Telegram media ID resolves to bytes already accepted for a set
+- **THEN** the bot identifies a duplicate before running inference and preserves the original credit.
+
+### Requirement: Report the decision in one reply
+
+The bot SHALL apply only confirmed counts to the ledger and SHALL edit its counting reply with the result when that reply was delivered.
+
+#### Scenario: An estimate is returned
+
+- **WHEN** analysis produces an estimate while a counting reply is visible
+- **THEN** the reply displays the estimate and the participant's confirmed total stays the same.
