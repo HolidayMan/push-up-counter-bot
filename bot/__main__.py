@@ -112,11 +112,23 @@ def serve(api, db, group, zone, backend):
         from .web import start_web
 
         start_web(api, group, zone, port=18765)
+    has_main_web_app = me.get("has_main_web_app", False)
+    next_main_web_app_refresh = time.monotonic() + 60
     next_web_menu_attempt = 0
     next_menu_attempt = 0
     future = job = None
     with ThreadPoolExecutor(max_workers=1) as pool:
         while True:
+            if miniapp_url and time.monotonic() >= next_main_web_app_refresh:
+                delay = 60
+                try:
+                    has_main_web_app = api.call("getMe").get("has_main_web_app", False)
+                except TelegramError as exc:
+                    delay = max(delay, exc.delay)
+                    logging.warning(
+                        "Mini App status unavailable: status %s", exc.status
+                    )
+                next_main_web_app_refresh = time.monotonic() + delay
             if miniapp_url and time.time() >= next_web_menu_attempt:
                 try:
                     api.call(
@@ -206,6 +218,7 @@ def serve(api, db, group, zone, backend):
                         zone=zone,
                         username=username,
                         miniapp_url=miniapp_url,
+                        has_main_web_app=has_main_web_app,
                     )
                     if cb:
                         try:
