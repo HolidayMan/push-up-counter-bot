@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Track individual daily targets, outstanding debt and confirmed totals within a group.
+Track individual daily targets, outstanding debt and credited totals within a group.
 ## Requirements
 ### Requirement: Apply goals on calendar days
 
@@ -19,12 +19,12 @@ Daily shortfalls SHALL carry forward. Reps above today's target SHALL pay down e
 
 #### Scenario: Repay missed reps across two days
 
-- **WHEN** the daily target is 100 and confirmed totals on consecutive days are 40, 130 and 130
+- **WHEN** the daily target is 100 and credited totals on consecutive days are 40, 130 and 130
 - **THEN** the debt at the close of those days is 60, 30 and 0 respectively.
 
 ### Requirement: Show individual and group progress
 
-The bot SHALL identify the requester in personal goal and progress replies by Telegram username when available, otherwise by display name. Personal progress SHALL show today's confirmed reps against the active daily target when one exists. The leaderboard SHALL rank participants by lifetime confirmed reps and show today's remaining target and outstanding debt from previous days separately. A dedicated daily view SHALL rank by today's confirmed reps and show progress against each participant's current goal.
+The bot SHALL identify the requester in personal goal and progress replies by Telegram username when available, otherwise by display name. Personal progress SHALL show today's credited reps against the active daily target when one exists. The leaderboard SHALL rank participants by lifetime credited reps and show today's remaining target and outstanding debt from previous days separately. A dedicated daily view SHALL rank by today's credited reps and show progress against each participant's current goal.
 
 #### Scenario: Another participant presses a personal button
 
@@ -43,10 +43,10 @@ The bot SHALL identify the requester in personal goal and progress replies by Te
 
 #### Scenario: No reps have been recorded
 
-- **WHEN** a participant has a daily target of 100 and no confirmed reps
+- **WHEN** a participant has a daily target of 100 and no credited reps
 - **THEN** daily progress reads as zero out of 100. Participants without an active target see only their daily count.
 
 #### Scenario: Open the daily ranking
 
 - **WHEN** a participant selects Daily Progress or sends `/daily`
-- **THEN** the bot orders participants by today's confirmed reps and shows reps done and remaining, with zero remaining after the goal is reached. Page navigation stays in the daily view.
+- **THEN** the bot orders participants by today's credited reps and shows reps done and remaining, with zero remaining after the goal is reached. Page navigation stays in the daily view.
