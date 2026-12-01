@@ -20,12 +20,12 @@ const paths = {
 };
 const telegram = window.Telegram?.WebApp;
 const productionApiOrigin = "https://reps.let45fc.com";
-const location = window.location;
-const pagesFrontend = location.origin === "https://holidayman.github.io" &&
-  /^\/push-up-counter-bot(?:\/index\.html|\/)?$/.test(location.pathname);
-const productionFrontend = pagesFrontend || location.origin === productionApiOrigin;
-const localFrontend = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
-const apiOrigin = productionFrontend ? productionApiOrigin : localFrontend ? location.origin : null;
+const pageLocation = window.location;
+const pagesFrontend = pageLocation.origin === "https://holidayman.github.io" &&
+  /^\/push-up-counter-bot(?:\/index\.html|\/)?$/.test(pageLocation.pathname);
+const productionFrontend = pagesFrontend || pageLocation.origin === productionApiOrigin;
+const localFrontend = ["localhost", "127.0.0.1", "[::1]"].includes(pageLocation.hostname);
+const apiOrigin = productionFrontend ? productionApiOrigin : localFrontend ? pageLocation.origin : null;
 const view = document.querySelector("#view");
 const avatar = document.querySelector("#avatar");
 const nav = document.querySelector("nav");
