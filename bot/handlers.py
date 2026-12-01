@@ -30,6 +30,18 @@ HELP = (
 )
 
 
+def reps_keyboard(username, has_main_web_app):
+    launch_param = "startapp" if has_main_web_app else "start"
+    return [
+        [
+            {
+                "text": "Открыть REPS",
+                "url": f"https://t.me/{username}?{launch_param}=reps",
+            }
+        ]
+    ]
+
+
 def stats_text(db, uid, day, exercise=None):
     if exercise is None:
         return "\n\n".join(stats_text(db, uid, day, key) for key in EXERCISES)
@@ -187,6 +199,19 @@ def handle(
         ).rowcount:
             return
         video = msg.get("video_note") or msg.get("video")
+        topic = msg.get("message_thread_id") if msg.get("is_topic_message") else None
+        if cmd == "/reps" and not video:
+            if miniapp_url:
+                post(
+                    db,
+                    cid,
+                    "REPS · Дневник тренировок",
+                    buttons=reps_keyboard(username, has_main_web_app),
+                    topic=topic,
+                )
+            else:
+                post(db, cid, "REPS пока недоступен.", topic=topic)
+            return
         if (
             not callback
             and not video
@@ -196,7 +221,6 @@ def handle(
             return
         received = int(time.time()) if callback else msg["date"]
         stamp = received
-        topic = msg.get("message_thread_id") if msg.get("is_topic_message") else None
         submission = video and not callback
         author = actor
         origin = msg.get("forward_origin") if submission else None
@@ -292,14 +316,6 @@ def handle(
             requester = f"@{actor['username']}" if actor.get("username") else name
             answer = f"{requester}\n{answer}"
         if miniapp_url:
-            launch_param = "startapp" if has_main_web_app else "start"
-            buttons = buttons + [
-                [
-                    {
-                        "text": "Открыть REPS",
-                        "url": f"https://t.me/{username}?{launch_param}=reps",
-                    }
-                ]
-            ]
+            buttons = buttons + reps_keyboard(username, has_main_web_app)
         post(db, cid, answer, buttons=buttons, topic=topic)
         return callback.get("id")
