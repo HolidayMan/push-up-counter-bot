@@ -217,6 +217,7 @@ function dashboard(data) {
   const target = amounts.reduce((sum, exercise) => sum + exercise.period_target, 0);
   const done = amounts.reduce((sum, exercise) => sum + exercise.period_done, 0);
   const fulfilled = amounts.reduce((sum, exercise) => sum + exercise.period_fulfilled, 0);
+  const remaining = target - fulfilled;
   const cards = active.map(([key, name]) => {
     const exercise = data.exercises[key];
     const remaining = Math.max(0, exercise.period_target - exercise.period_fulfilled);
@@ -239,9 +240,12 @@ function dashboard(data) {
   }).join("") : "";
   const unclassified = data.history.filter((set) => !exercises[set.exercise]);
   return `<h1>Моя статистика</h1>${periodControls(data)}
-    <section class="hero"><strong>Повторения за ${state.periods.stats === "week" ? "неделю" : "день"}</strong>
+    <section class="hero"><strong>Сделано за ${state.periods.stats === "week" ? "неделю" : "день"}</strong>
       <div class="big">${done}</div>${target ? meter(fulfilled, target) +
-        `<small>Выполнено ${Math.round(100 * fulfilled / target)}% цели</small>` : ""}${restSummary(data)}${trainingSummary(data)}</section>
+        `<div class="hero-progress">
+          <small>Выполнено ${Math.round(100 * fulfilled / target)}% цели</small>
+          <small>Осталось <b>${remaining}</b> повт.</small>
+        </div>` : ""}${restSummary(data)}${trainingSummary(data)}</section>
     ${attendanceForm(data)}
     ${debtCard(data)}
     ${cards ? `<h2>Упражнения</h2><div class="grid">${cards}</div>` :
