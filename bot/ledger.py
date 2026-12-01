@@ -201,6 +201,7 @@ def _balance(
         training_attended=training_attended,
         total=sum(reps.values()),
         remaining=0 if training_attended else max(0, target - today),
+        opening_debt=balance,
         debt=max(0, balance - max(0, today - target)),
     )
 
@@ -358,6 +359,25 @@ def set_rest_weekdays(db, uid, day, weekdays):
         return rest_state(db, uid, day)
 
 
+def _release_completed_rest(db, uid, day, states):
+    if not any(s["configured_target"] for s in states) or any(
+        s["opening_debt"] or s["today"] < s["configured_target"] for s in states
+    ):
+        return
+    db.execute(
+        "INSERT INTO rest_day_exclusions(uid,day) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+        (uid, day),
+    )
+
+
+def reconcile_completed_rest(db, uid, day):
+    """Apply a one-date exception under the caller's participant lock."""
+    today = date.fromisoformat(day)
+    if today in _weekly_rest(today, *_rest_history(db, uid, today)):
+        states = [progress(db, uid, day, exercise) for exercise in GOAL_TABLES]
+        _release_completed_rest(db, uid, day, states)
+
+
 def set_rest_today(db, uid, day):
     today = date.fromisoformat(day)
     with db.transaction():
@@ -379,6 +399,7 @@ def set_rest_today(db, uid, day):
         db.execute(
             "DELETE FROM rest_day_exclusions WHERE uid=%s AND day=%s", (uid, day)
         )
+        reconcile_completed_rest(db, uid, day)
         return rest_state(db, uid, day)
 
 
@@ -415,7 +436,7 @@ def reschedule_rest(db, uid, day, from_day, to_day):
         schedules, singles, excluded = _rest_history(db, uid, today)
         week = _weekly_rest(today, schedules, singles, excluded)
         if source not in week:
-            if source in excluded and destination in week:
+            if source in excluded and (destination in week or destination in singles):
                 return rest_state(db, uid, day)
             raise ValueError("Source is not an effective rest day")
         if source == destination:
@@ -425,6 +446,7 @@ def reschedule_rest(db, uid, day, from_day, to_day):
         if _has_training_attendance(db, uid, to_day):
             raise RestTrainingConflictError("Training attendance is already confirmed")
         _move_rest(db, uid, source, destination)
+        reconcile_completed_rest(db, uid, to_day)
         return rest_state(db, uid, day)
 
 
@@ -475,10 +497,11 @@ def grant_automatic_rest(db, day):
                 ):
                     continue
                 states = [balances[exercise][uid] for exercise in GOAL_TABLES]
+                if states[0]["is_rest_day"]:
+                    _release_completed_rest(db, uid, key, states)
+                    continue
                 if any(
-                    state["is_rest_day"]
-                    or state["is_training_day"]
-                    or state["training_attended"]
+                    state["is_training_day"] or state["training_attended"]
                     for state in states
                 ) or not any(state["remaining"] > 0 for state in states):
                     continue
@@ -788,6 +811,11 @@ def complete(db, job, result, chat):
                     (job["mid"], reps, status == "estimated"),
                 )
             if credited:
+                db.execute(
+                    "SELECT uid FROM people WHERE uid=%s FOR NO KEY UPDATE",
+                    (job["uid"],),
+                )
+                reconcile_completed_rest(db, job["uid"], job["day"])
                 exercise_label = "приседаний" if squat_credit else "отжиманий"
                 label = f"Засчитано {exercise_label}: {reps}."
             elif status == "unresolved":

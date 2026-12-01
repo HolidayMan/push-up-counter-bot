@@ -26,6 +26,7 @@ from .ledger import (
     connect,
     delete_own_set,
     progress,
+    reconcile_completed_rest,
     reschedule_rest,
     rest_state,
     set_goal,
@@ -798,6 +799,7 @@ def save_goals(db, user, day, payload):
         for exercise, target in requested.items():
             effective = set_goal(db, uid, day, target, exercise)
             saved[exercise] = {"day": effective, "target": target}
+        reconcile_completed_rest(db, uid, day)
     if single:
         return dict(saved[exercise], exercise=exercise)
     return {"goals": saved}

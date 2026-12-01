@@ -8,6 +8,7 @@ from psycopg.conninfo import make_conninfo
 from bot.ledger import (
     RestQuotaError,
     RestTrainingConflictError,
+    complete,
     connect,
     grant_automatic_rest,
     group_progress,
@@ -52,6 +53,35 @@ class RestLedgerTest(unittest.TestCase):
             self.db.execute(
                 "INSERT INTO squat_credits VALUES (%s,%s,false)", (mid, reps)
             )
+
+    def test_completed_recurring_rest_releases_only_this_date(self):
+        day = "2026-03-23"
+        set_goal(self.db, 1, day, 10)
+        set_goal(self.db, 1, day, 5, "squat")
+        self.db.execute("INSERT INTO rest_schedules VALUES (1,%s,'{0}')", (day,))
+        self.credit(1, day, 14)
+        self.assertTrue(set_rest_today(self.db, 1, day)["is_rest_day"])
+        self.credit(2, day, 0)
+        job = self.db.execute(
+            "UPDATE sets SET status='queued',reps=NULL WHERE mid=2 RETURNING *"
+        ).fetchone()
+        result = {"status": "counted", "count": 5, "exercise": "squat"}
+        complete(self.db, job, result, -42)
+        complete(self.db, job, result, -42)
+        self.assertEqual(rest_state(self.db, 1, day)["week_used"], 0)
+        self.assertEqual(progress(self.db, 1, day)["target"], 10)
+        self.assertEqual(progress(self.db, 1, day, "squat")["total"], 5)
+        self.assertTrue(rest_state(self.db, 1, "2026-03-30")["is_rest_day"])
+
+    def test_rest_selection_after_credit_checks_opening_debt_and_active_goals(self):
+        day = "2026-03-24"
+        self.credit(1, day, 20)
+        self.assertTrue(set_rest_today(self.db, 1, day)["is_rest_day"])
+        set_goal(self.db, 1, "2026-03-23", 10)
+        self.assertTrue(set_rest_today(self.db, 1, day)["is_rest_day"])
+        self.assertEqual(progress(self.db, 1, day)["debt"], 0)
+        self.credit(2, "2026-03-23", 10)
+        self.assertFalse(set_rest_today(self.db, 1, day)["is_rest_day"])
 
     def test_automatic_rest_starts_today_and_recurs_with_catchup(self):
         set_goal(self.db, 1, "2026-03-20", 10)

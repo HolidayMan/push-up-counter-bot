@@ -3,7 +3,6 @@
 ## Purpose
 
 Track exercise-specific goals, debt and group rankings. Apply each member’s recurring schedule and date-specific exceptions when settling daily goals.
-
 ## Requirements
 ### Requirement: Apply goals on calendar days
 
@@ -151,3 +150,17 @@ A participant SHALL be able to skip today's scheduled workout or undo that choic
 
 - **WHEN** an ordinary or explicitly skipped workout day closes below target with a reserved rest available later that week
 - **THEN** the nearest still-available rest moves to the missed day. If there is no such date, an unused weekly slot takes precedence over a freeze.
+
+### Requirement: Release a fully earned rest day
+
+An effective rest day SHALL become an ordinary completed goal day if the participant began the day without debt for any exercise, has at least one positive daily target, and credited repetitions meet each configured target separately. The date SHALL release its weekly rest slot, count toward the Daily streak and leave recurring weekdays intact.
+
+#### Scenario: Complete both targets on recurring rest
+
+- **WHEN** a debt-free member records 40 push-ups and 20 squats on a rest day with respective targets of 40 and 20
+- **THEN** the date is a completed ordinary day, the weekly rest count decreases by one and the same weekday next week remains scheduled.
+
+#### Scenario: Keep a day used to pay off debt
+
+- **WHEN** a member begins a rest day owing repetitions and records enough repetitions to clear that debt
+- **THEN** the date remains rest and the credited repetitions reduce the debt.

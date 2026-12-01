@@ -468,7 +468,7 @@ function restSettings(data) {
     "Все дни отдыха на эту неделю использованы или запланированы.";
   return `<section class="panel schedule-settings">
     <h2>Дни отдыха</h2>
-    <p class="muted">До двух дней в неделю, с понедельника по воскресенье. Если цель не закрыта, бот перенесёт ближайший оставшийся выходной этой недели на день пропуска. Если переносить нечего, используется свободный выходной. Когда оба уже потрачены, серию защищает доступная заморозка. В день отдыха нет обязательных повторений. Сделанные повторы погашают прежний долг по тому же упражнению.</p>
+    <p class="muted">До двух дней в неделю, с понедельника по воскресенье. Если цель не закрыта, бот перенесёт ближайший оставшийся выходной этой недели на день пропуска. Если переносить нечего, используется свободный выходной. Когда оба уже потрачены, серию защищает доступная заморозка. В день отдыха нет обязательных повторений. Сделанные повторы погашают прежний долг по тому же упражнению. Если утром долга не было и вы выполнили все дневные цели, день прибавится к серии, а выходной освободится.</p>
     ${scheduleControls("rest", rest, data.training, rest.week_limit)}
     ${rest.week_days?.length ? `<p class="muted">Выходные на этой неделе: ${rest.week_days.map(day => formatDate(day)).join(", ")}.</p>` : ""}
     ${restMoveForm(rest)}
@@ -885,12 +885,17 @@ document.addEventListener("submit", async (event) => {
   const controls = [...view.querySelectorAll("form :is(button,input,select):enabled")];
   controls.forEach((control) => { control.disabled = true; });
   try {
-    await api("/api/" + resource, {
+    const response = await api("/api/" + resource, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
     state.status = saved;
+    if (name === "rest-today" || name === "rest-move") {
+      const rest = await response.json();
+      const kept = name === "rest-today" ? rest.is_rest_day : rest.week_days.includes(payload.to_day);
+      if (!kept) state.status = "Цель выполнена. День засчитан в серию, выходной свободен.";
+    }
     state.busy = false;
     await load();
     if (name === "training-attendance") {
