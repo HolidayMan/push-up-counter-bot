@@ -57,9 +57,21 @@ def best_effort_count(path, backend, cache):
             or squat.get("status") == "estimated"
             or squat.get("reason") == "partial_squat_coverage"
             or squat.get("arm_rep_count", float("inf"))
-            <= len(squat.get("candidate_squat_intervals_s", [])) * 0.25
+            <= max(
+                len(squat.get("motion_candidate_frames", [])),
+                len(squat.get("candidate_squat_intervals_s", [])),
+            )
+            * 0.25
         )
         and local["status"] != "counted"
+        and not (
+            squat is not None
+            and squat.get("reason") == "mixed_exercises"
+            and local["status"] == "estimated"
+            and _overlapping_pushup_estimate(
+                local, squat.get("candidate_squat_intervals_s", [])
+            )
+        )
     ):
         try:
             retained = (squat or {}).get("motion_candidate_frames", [])

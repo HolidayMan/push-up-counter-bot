@@ -352,3 +352,53 @@ class CropReviewIntegrationTest(unittest.TestCase):
             result = best_effort_count(Path("video.mp4"), "api", Path("cache"))
         self.assertEqual((result["exercise"], result["count"]), ("pushup", 26))
         review.assert_not_called()
+
+
+class MixedCropCoverageTest(unittest.TestCase):
+    def test_sparse_arm_density_uses_whole_motion_set_not_strict_pose_fragment(self):
+        mixed = {
+            "status": "unresolved",
+            "reason": "mixed_exercises",
+            "arm_rep_count": 2,
+            "candidate_squat_intervals_s": [(0, 1)],
+            "motion_candidate_frames": [
+                (i * 12, i * 12 + 5, i * 12 + 10) for i in range(20)
+            ],
+        }
+        with (
+            patch.dict(os.environ, {"OPENAI_API_KEY": "test"}),
+            patch("bot.analysis.classify_squats", return_value=mixed),
+            patch("pushup_counter.count_video", return_value={"status": "unresolved"}),
+            patch("bot.analysis.classify_crop_activity", return_value="squat"),
+            patch("bot.analysis.cropped_motion_candidates") as decode,
+        ):
+            result = best_effort_count(Path("video.mp4"), "api", Path("cache"))
+        self.assertEqual((result["exercise"], result["estimate"]), ("squat", 20))
+        decode.assert_not_called()
+
+    def test_independent_estimated_pushups_keep_the_existing_review_path(self):
+        mixed = {
+            "status": "unresolved",
+            "reason": "mixed_exercises",
+            "arm_rep_count": 1,
+            "candidate_squat_intervals_s": [(0, 30)],
+            "motion_candidate_frames": [
+                (i * 12, i * 12 + 5, i * 12 + 10) for i in range(20)
+            ],
+        }
+        with (
+            patch.dict(os.environ, {"OPENAI_API_KEY": "test"}),
+            patch("bot.analysis.classify_squats", return_value=mixed),
+            patch("bot.analysis._overlapping_pushup_estimate", return_value=True),
+            patch(
+                "pushup_counter.count_video",
+                side_effect=[
+                    {"status": "estimated", "estimate": 35},
+                    {"status": "counted", "count": 35},
+                ],
+            ),
+            patch("bot.analysis.classify_crop_activity") as review,
+        ):
+            result = best_effort_count(Path("video.mp4"), "api", Path("cache"))
+        self.assertEqual((result["exercise"], result["count"]), ("pushup", 35))
+        review.assert_not_called()

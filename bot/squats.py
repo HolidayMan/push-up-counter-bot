@@ -271,6 +271,7 @@ def classify_squats(path):
     cycles = _cycles(legs, FPS)
     strict_cycles = cycles
     motion_fallback = False
+    motion_candidates = []
     if anchors and any(not any(pair) for pair in legs):
         motion_candidates = cropped_motion_candidates(path, FPS)
         cropped = _cropped_cycles(path, anchors, FPS, motion_candidates)
@@ -306,6 +307,9 @@ def classify_squats(path):
             "status": "unresolved",
             "reason": "mixed_exercises",
             "arm_rep_count": max(len(arm.reps) for arm in arms),
+            "motion_candidate_frames": [
+                (cycle.start, cycle.bottom, cycle.end) for cycle in motion_candidates
+            ],
             "candidate_squat_intervals_s": [
                 (cycle.start / FPS, cycle.end / FPS) for cycle in cycles
             ],
