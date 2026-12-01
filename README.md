@@ -38,13 +38,13 @@ Set `MINIAPP_URL` to the public HTTPS origin and reverse proxy it to the bot's l
 
 Open the Goals tab to choose up to two recurring weekdays or take a one-time rest day today. The allowance is personal and covers two distinct dates per Monday–Sunday week in the group timezone, including reserved weekdays. The recurring schedule changes tomorrow. The one-time option applies today. Each rest day waives targets for both exercises. Reps earned on rest days still count and can repay earlier debt for the same exercise.
 
-Rest and training weekdays repeat every week until edited. Starting with the rollout day, when an ordinary goal day ends short of its targets, the bot first uses a free rest day from that same week. A granted rest day waives the day's targets and appears in the calendar. If both rest days were used or reserved, the streak uses a freeze if available. A scheduled training day already protects the streak.
+Rest and training weekdays repeat every week until edited. In Goals, move one rest date to another eligible date within the current Monday–Sunday week. After an ordinary or explicitly skipped workout day closes below target, the bot moves the nearest remaining reserved rest date in that week to the missed day. If there is no movable reservation, it uses an unallocated weekly slot and then falls back to the streak freeze rules. A moved rest date waives that day's targets and releases its original date.
 
 The first personal target starts on the day it is set. Changing an existing target takes effect the following day. If Monday's target was 100, a participant completed 80 and no rest day was available, Monday closes with 20 overdue even if Tuesday's target becomes 50 or 150.
 
 ### Scheduled training
 
-Use the Goals tab to choose training weekdays separately from days off. On a scheduled day, confirm attendance from the daily dashboard. Attendance satisfies that day's active exercise goals. If a session is missed, actual recorded sets still count toward the ordinary target and any remaining shortfall becomes debt. A confirmation can be withdrawn the same day. Training does not use a rest day or add repetitions to the leaderboard. Only actual repetitions above the daily target repay earlier debt.
+Use the Goals tab to choose training weekdays separately from days off. On a scheduled day, confirm attendance or explicitly skip today's workout from the daily dashboard. Skipping restores the ordinary goal and removes that date's training protection. You can undo the skip the same day. Attendance satisfies that day's active exercise goals. If a session is missed, actual recorded sets still count toward the ordinary target and any remaining shortfall becomes debt. A confirmation can be withdrawn the same day. Training does not use a rest day or add repetitions to the leaderboard. Only actual repetitions above the daily target repay earlier debt.
 
 ## Counting and storage
 

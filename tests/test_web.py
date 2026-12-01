@@ -974,6 +974,105 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(board["exercises"]["squat"]["period_fulfilled"], 10)
         self.assertEqual(board["ranking"][0]["reps"], 3)
 
+    def test_rest_move_endpoint_validates_dates_and_preserves_template(self):
+        server = start_web(
+            FakeTelegram(),
+            GROUP,
+            ZoneInfo("UTC"),
+            port=0,
+            host="127.0.0.1",
+            connect_db=lambda: connect(self.dsn),
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        self.addCleanup(conn.close)
+
+        def request(payload, expected):
+            with patch("bot.web.datetime") as clock:
+                clock.now.return_value = datetime(2026, 3, 31)
+                conn.request(
+                    "POST",
+                    "/api/rest",
+                    json.dumps(payload),
+                    {
+                        "Authorization": "tma " + init_data(),
+                        "Content-Type": "application/json",
+                    },
+                )
+                response = conn.getresponse()
+                self.assertEqual(response.status, expected)
+                return json.load(response)
+
+        self.db.execute("INSERT INTO rest_schedules VALUES (1,'2026-03-30','{2}')")
+        for payload in (
+            {"from_day": "2026-04-01", "to_day": "2026-04-02", "uid": 2},
+            {"from_day": True, "to_day": "2026-04-02"},
+            {"from_day": "2026-04-01", "to_day": "2026-04-31"},
+            {"from_day": "2026-04-01", "to_day": "2026-03-30"},
+            {"from_day": "2026-04-01", "to_day": "2026-04-06"},
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(request(payload, 400), {"error": "invalid_rest"})
+        state = request({"from_day": "2026-04-01", "to_day": "2026-04-02"}, 200)
+        self.assertEqual(state["movable_days"], ["2026-04-02"])
+        self.assertEqual(state["weekdays"], [2])
+        state = request({"from_day": "2026-04-02", "to_day": "2026-04-01"}, 200)
+        self.assertEqual(state["movable_days"], ["2026-04-01"])
+        self.assertEqual(
+            self.db.execute("SELECT weekdays FROM rest_schedules").fetchone()[
+                "weekdays"
+            ],
+            [2],
+        )
+
+    def test_skipped_training_replays_regular_goal_and_freezes(self):
+        self.db.execute("INSERT INTO goals VALUES (1,'2026-03-30',10)")
+        self.db.execute(
+            "INSERT INTO training_schedules VALUES (1,'2026-03-30','{0,1,2}')"
+        )
+        self.db.execute(
+            "INSERT INTO training_skips VALUES (1,'2026-03-30'),(1,'2026-04-01')"
+        )
+        # A stale attendance record cannot restore a skipped day's credit.
+        self.db.execute("INSERT INTO training_attendance VALUES (1,'2026-03-30')")
+        board = dashboard(
+            self.db, GROUP, {"id": 1}, date(2026, 4, 1), {"period": "week"}
+        )
+        self.assertTrue(board["training"]["training_skipped"])
+        self.assertEqual(board["period_training_days"], ["2026-03-31"])
+        self.assertEqual(board["period_training_attendance"], [])
+        self.assertEqual(board["exercises"]["pushup"]["period_target"], 30)
+        self.assertEqual(board["exercises"]["pushup"]["period_fulfilled"], 0)
+        calendar = {item["day"]: item for item in board["viewer_streak"]["calendar"]}
+        march = dashboard(
+            self.db, GROUP, {"id": 1}, date(2026, 4, 1), {"streak_month": "2026-03"}
+        )
+        prior = {
+            item["day"]: item["status"] for item in march["viewer_streak"]["calendar"]
+        }
+        self.assertEqual(prior["2026-03-30"], "frozen")
+        self.assertEqual(prior["2026-03-31"], "training")
+        self.assertEqual(calendar["2026-04-01"]["status"], "pending")
+        self.assertEqual(board["ranking"][0]["today_goal"]["target"], 10)
+
+    def test_moved_rest_is_consistent_across_dashboard_queries(self):
+        self.db.execute("INSERT INTO goals VALUES (1,'2026-03-30',10)")
+        self.db.execute("INSERT INTO rest_schedules VALUES (1,'2026-03-30','{0}')")
+        self.db.execute("INSERT INTO rest_day_exclusions VALUES (1,'2026-03-30')")
+        self.db.execute("INSERT INTO rest_days VALUES (1,'2026-04-01')")
+        board = dashboard(
+            self.db, GROUP, {"id": 1}, date(2026, 4, 1), {"period": "week"}
+        )
+        self.assertEqual(board["period_rest_days"], ["2026-04-01"])
+        self.assertEqual(board["exercises"]["pushup"]["period_target"], 20)
+        self.assertEqual(board["ranking"][0]["today_goal"]["status"], "rest")
+        calendar = {
+            item["day"]: item["status"] for item in board["viewer_streak"]["calendar"]
+        }
+        self.assertEqual(board["viewer_streak"]["freezes"], 0)
+        self.assertEqual(calendar["2026-04-01"], "rest")
+
     def test_training_requests_confirm_undo_and_reject_cross_member_writes(self):
         self.db.execute("INSERT INTO training_schedules VALUES (1,'2026-03-30','{0}')")
         api = FakeTelegram()
@@ -1007,6 +1106,12 @@ class DashboardTest(unittest.TestCase):
             api.response = {"status": "member", "user": {"id": 1}}
             request("/api/training", {"uid": 2, "attended": True}, 400)
             request("/api/training", {"attended": 1}, 400)
+            request("/api/training", {"skipped": 1}, 400)
+            request("/api/training", {"uid": 2, "skipped": True}, 400)
+            state = request("/api/training", {"skipped": True}, 200)
+            self.assertTrue(state["training_skipped"])
+            state = request("/api/training", {"skipped": False}, 200)
+            self.assertFalse(state["training_skipped"])
             state = request("/api/training", {"attended": True}, 200)
             self.assertTrue(state["training_attended"])
             self.assertEqual(

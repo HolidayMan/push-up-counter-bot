@@ -44,6 +44,15 @@ CREATE TABLE IF NOT EXISTS rest_days (
     uid bigint REFERENCES people(uid), day text NOT NULL,
     PRIMARY KEY (uid, day)
 );
+-- One-off cancellations preserve the recurring template when a rest day moves.
+CREATE TABLE IF NOT EXISTS rest_day_exclusions (
+    uid bigint REFERENCES people(uid), day text NOT NULL,
+    PRIMARY KEY (uid, day)
+);
+CREATE TABLE IF NOT EXISTS training_skips (
+    uid bigint REFERENCES people(uid), day text NOT NULL,
+    PRIMARY KEY (uid, day)
+);
 CREATE TABLE IF NOT EXISTS training_schedules (
     uid bigint REFERENCES people(uid), day text NOT NULL,
     weekdays smallint[] NOT NULL CHECK (

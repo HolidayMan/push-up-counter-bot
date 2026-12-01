@@ -26,11 +26,13 @@ from .ledger import (
     connect,
     delete_own_set,
     progress,
+    reschedule_rest,
     rest_state,
     set_goal,
     set_rest_today,
     set_rest_weekdays,
     set_training_attendance,
+    set_training_skip,
     set_training_weekdays,
     training_state,
 )
@@ -250,13 +252,28 @@ SCHEDULED_DAY_SQL = sql.SQL(
 
 def _rest_day_sql(uid, day):
     return sql.SQL(
-        """(EXISTS (SELECT 1 FROM rest_days r WHERE r.uid={uid} AND r.day={day}::text)
-            OR {scheduled})"""
+        """(NOT EXISTS (SELECT 1 FROM rest_day_exclusions x
+                WHERE x.uid={uid} AND x.day={day}::text)
+            AND (EXISTS (SELECT 1 FROM rest_days r WHERE r.uid={uid} AND r.day={day}::text)
+            OR {scheduled}))"""
     ).format(
         uid=uid,
         day=day,
         scheduled=SCHEDULED_DAY_SQL.format(
             schedules=sql.Identifier("rest_schedules"), uid=uid, day=day
+        ),
+    )
+
+
+def _training_day_sql(uid, day):
+    return sql.SQL(
+        """({scheduled} AND NOT EXISTS (SELECT 1 FROM training_skips x
+            WHERE x.uid={uid} AND x.day={day}::text))"""
+    ).format(
+        uid=uid,
+        day=day,
+        scheduled=SCHEDULED_DAY_SQL.format(
+            schedules=sql.Identifier("training_schedules"), uid=uid, day=day
         ),
     )
 
@@ -284,7 +301,9 @@ def _daily_goals(db, uids, end, *, history=False, today=None, raw=False):
                )
                SELECT d.uid,d.day::text AS day,{rest_day} AS rest,{training_day} AS training,
                    EXISTS(SELECT 1 FROM training_attendance t
-                       WHERE t.uid=d.uid AND t.day=d.day::text) AS attended,
+                       WHERE t.uid=d.uid AND t.day=d.day::text
+                       AND NOT EXISTS (SELECT 1 FROM training_skips x
+                           WHERE x.uid=t.uid AND x.day=t.day)) AS attended,
                    COALESCE(SUM(g.target),0)::bigint AS target,
                    COALESCE(SUM(a.reps),0)::bigint AS actual,
                    COALESCE(SUM(LEAST(g.target,COALESCE(a.reps,0))),0)::bigint AS done
@@ -298,11 +317,7 @@ def _daily_goals(db, uids, end, *, history=False, today=None, raw=False):
                GROUP BY d.uid,d.day ORDER BY d.uid,d.day"""
         ).format(
             rest_day=_rest_day_sql(uid=sql.SQL("d.uid"), day=sql.SQL("d.day")),
-            training_day=SCHEDULED_DAY_SQL.format(
-                schedules=sql.Identifier("training_schedules"),
-                uid=sql.SQL("d.uid"),
-                day=sql.SQL("d.day"),
-            ),
+            training_day=_training_day_sql(sql.SQL("d.uid"), sql.SQL("d.day")),
         ),
         (uids, history, end, end, uids, "0001-01-01" if history else end, end),
     )
@@ -522,6 +537,8 @@ def _period_progress(db, uid, exercise, start, end):
                               FILTER (WHERE t.day IS NOT NULL),0)::bigint AS fulfilled_at_training
                    FROM targets g
                    LEFT JOIN training_attendance t ON t.uid=g.uid AND t.day=g.day::text
+                       AND NOT EXISTS (SELECT 1 FROM training_skips x
+                           WHERE x.uid=t.uid AND x.day=t.day)
                    LEFT JOIN activity a ON a.day=t.day
                ), repetitions AS (
                    SELECT COALESCE(SUM(reps),0)::bigint AS done FROM activity
@@ -549,14 +566,12 @@ def _period_calendar(db, uid, start, end):
                    CROSS JOIN LATERAL generate_series(0,u.last_day-u.first_day) AS days(offset_days)
                    CROSS JOIN LATERAL (SELECT u.first_day+days.offset_days AS day) d
                    LEFT JOIN training_attendance t ON t.uid=u.uid AND t.day=d.day::text
+                       AND NOT EXISTS (SELECT 1 FROM training_skips x
+                           WHERE x.uid=t.uid AND x.day=t.day)
                    ORDER BY d.day"""
             ).format(
                 rest_day=_rest_day_sql(uid=sql.SQL("u.uid"), day=sql.SQL("d.day")),
-                training_day=SCHEDULED_DAY_SQL.format(
-                    schedules=sql.Identifier("training_schedules"),
-                    uid=sql.SQL("u.uid"),
-                    day=sql.SQL("d.day"),
-                ),
+                training_day=_training_day_sql(sql.SQL("u.uid"), sql.SQL("d.day")),
             ),
             (uid, start, end),
         ).fetchall()
@@ -793,7 +808,18 @@ def save_rest(db, user, day, payload):
         raise RequestError(400, "invalid_rest")
     weekdays = payload.get("weekdays")
     schedule = payload.keys() == {"weekdays"} and isinstance(weekdays, list)
-    if not schedule and not (payload.keys() == {"today"} and payload["today"] is True):
+    move = payload.keys() == {"from_day", "to_day"}
+    if move:
+        for key in ("from_day", "to_day"):
+            if not isinstance(payload[key], str) or not re.fullmatch(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}", payload[key]
+            ):
+                raise RequestError(400, "invalid_rest")
+    if (
+        not schedule
+        and not move
+        and not (payload.keys() == {"today"} and payload["today"] is True)
+    ):
         raise RequestError(400, "invalid_rest")
     uid = user["id"]
     try:
@@ -804,6 +830,10 @@ def save_rest(db, user, day, payload):
             )
             if schedule:
                 return set_rest_weekdays(db, uid, day, weekdays)
+            if move:
+                return reschedule_rest(
+                    db, uid, day, payload["from_day"], payload["to_day"]
+                )
             return set_rest_today(db, uid, day)
     except RestTrainingConflictError:
         raise RequestError(409, "rest_training_conflict") from None
@@ -818,8 +848,11 @@ def save_training(db, user, day, payload):
         raise RequestError(400, "invalid_training")
     weekdays = payload.get("weekdays")
     schedule = payload.keys() == {"weekdays"} and isinstance(weekdays, list)
-    if not schedule and not (
-        payload.keys() == {"attended"} and type(payload["attended"]) is bool
+    skip = payload.keys() == {"skipped"} and type(payload["skipped"]) is bool
+    if (
+        not schedule
+        and not skip
+        and not (payload.keys() == {"attended"} and type(payload["attended"]) is bool)
     ):
         raise RequestError(400, "invalid_training")
     uid = user["id"]
@@ -831,6 +864,8 @@ def save_training(db, user, day, payload):
             )
             if schedule:
                 return set_training_weekdays(db, uid, day, weekdays)
+            if skip:
+                return set_training_skip(db, uid, day, payload["skipped"])
             return set_training_attendance(db, uid, day, payload["attended"])
     except RestTrainingConflictError:
         raise RequestError(409, "rest_training_conflict") from None

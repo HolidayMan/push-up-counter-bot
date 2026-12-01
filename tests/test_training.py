@@ -9,6 +9,7 @@ from bot.ledger import (
     RestTrainingConflictError,
     TrainingAttendanceError,
     connect,
+    grant_automatic_rest,
     initialize,
     progress,
     ranking,
@@ -17,6 +18,7 @@ from bot.ledger import (
     set_rest_today,
     set_rest_weekdays,
     set_training_attendance,
+    set_training_skip,
     set_training_weekdays,
     training_state,
 )
@@ -58,6 +60,36 @@ class TrainingLedgerTest(unittest.TestCase):
             self.db.execute(
                 "INSERT INTO squat_credits VALUES (%s,%s,false)", (mid, reps)
             )
+
+    def test_skip_and_undo_restore_goal_and_remove_protection(self):
+        set_goal(self.db, 1, self.MONDAY, 20)
+        set_training_weekdays(self.db, 1, self.MONDAY, [1])
+        set_training_attendance(self.db, 1, self.TUESDAY, True)
+        skipped = set_training_skip(self.db, 1, self.TUESDAY, True)
+        self.assertTrue(skipped["training_skipped"])
+        self.assertFalse(skipped["training_attended"])
+        self.assertFalse(progress(self.db, 1, self.TUESDAY)["is_training_day"])
+        self.assertEqual(progress(self.db, 1, self.TUESDAY)["remaining"], 20)
+        self.assertEqual(set_training_skip(self.db, 1, self.TUESDAY, True), skipped)
+        self.assertFalse(
+            set_training_skip(self.db, 1, self.TUESDAY, False)["training_skipped"]
+        )
+        self.assertTrue(progress(self.db, 1, self.TUESDAY)["is_training_day"])
+        set_training_skip(self.db, 1, self.TUESDAY, True)
+        set_training_attendance(self.db, 1, self.TUESDAY, True)
+        self.assertFalse(training_state(self.db, 1, self.TUESDAY)["training_skipped"])
+        self.assertEqual(progress(self.db, 1, self.TUESDAY)["remaining"], 0)
+        with self.assertRaises(TrainingAttendanceError):
+            set_training_skip(self.db, 1, self.MONDAY, True)
+
+    def test_skipped_training_can_receive_automatic_rest(self):
+        set_goal(self.db, 1, self.MONDAY, 20)
+        set_training_weekdays(self.db, 1, self.MONDAY, [1])
+        grant_automatic_rest(self.db, self.TUESDAY)
+        set_training_skip(self.db, 1, self.TUESDAY, True)
+        self.assertEqual(grant_automatic_rest(self.db, self.WEDNESDAY), 1)
+        self.assertEqual(progress(self.db, 1, self.TUESDAY)["target"], 0)
+        self.assertEqual(progress(self.db, 1, self.WEDNESDAY)["debt"], 20)
 
     def test_scheduled_day_without_confirmation_accrues_normal_debt(self):
         set_goal(self.db, 1, self.MONDAY, 20)
