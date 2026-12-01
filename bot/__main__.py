@@ -8,12 +8,21 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .analysis import best_effort_count
 from .handlers import handle
-from .ledger import complete, connect, initialize, meta, remember, reserve_bytes
+from .ledger import (
+    complete,
+    connect,
+    grant_automatic_rest,
+    initialize,
+    meta,
+    remember,
+    reserve_bytes,
+)
 from .telegram import Telegram, TelegramError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -117,6 +126,7 @@ def serve(api, db, group, zone, backend):
     next_main_web_app_refresh = time.monotonic() + 60
     next_web_menu_attempt = 0
     next_menu_attempt = 0
+    next_rest_attempt = 0
     future = job = None
     with ThreadPoolExecutor(max_workers=1) as pool:
         while True:
@@ -233,6 +243,10 @@ def serve(api, db, group, zone, backend):
                             api.call("answerCallbackQuery", callback_query_id=cb)
                         except TelegramError:
                             pass
+                # Drain Telegram's backlog before deciding which closed days were missed.
+                if len(updates) < 100 and time.monotonic() >= next_rest_attempt:
+                    grant_automatic_rest(db, datetime.now(zone).date().isoformat())
+                    next_rest_attempt = time.monotonic() + 60
                 Path("/tmp/pushups-last-poll").touch()
             except TelegramError as exc:
                 logging.warning("Polling failed: status %s", exc.status)

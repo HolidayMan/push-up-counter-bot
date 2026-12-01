@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from psycopg.conninfo import make_conninfo
 
-from bot.ledger import complete, connect, initialize
+from bot.ledger import complete, connect, grant_automatic_rest, initialize
 from bot.telegram import TelegramError
 from bot.web import (
     PAGES_FRONTEND,
@@ -669,6 +669,22 @@ class DashboardTest(unittest.TestCase):
                 board["ranking"][0]["today_goal"]["streak"] is not None, enabled
             )
             self.assertEqual(board["ranking"][0]["reps"], 12)
+
+    def test_closed_goals_use_two_rest_days_before_one_freeze(self):
+        self.db.execute("INSERT INTO goals VALUES (1,'2026-03-23',10)")
+        self.record(1, 1, "2026-03-23", "pushup", 10)
+        grant_automatic_rest(self.db, "2026-03-23")
+        self.assertEqual(grant_automatic_rest(self.db, "2026-03-27"), 2)
+        board = dashboard(
+            self.db, GROUP, {"id": 1}, date(2026, 3, 27), {"period": "day"}
+        )
+        streak = board["viewer_streak"]
+        self.assertEqual(
+            [entry["status"] for entry in streak["calendar"][22:26]],
+            ["complete", "rest", "rest", "frozen"],
+        )
+        self.assertEqual((streak["days"], streak["freezes"]), (1, 1))
+        self.assertEqual(board["exercises"]["pushup"]["debt"], 10)
 
     def test_attended_training_counts_and_progress_stays_actual(self):
         self.db.execute("INSERT INTO goals VALUES (1,'2026-03-30',100)")
