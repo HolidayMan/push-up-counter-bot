@@ -137,6 +137,17 @@ class BotTest(unittest.TestCase):
         self.record("2026-03-29", 30)  # Delayed recognition for yesterday.
         self.assertEqual(progress(self.db, 11, "2026-03-30")["debt"], 20)
 
+    def test_goal_increase_and_decrease_preserve_past_obligation(self):
+        for uid, new_target in [(11, 150), (12, 50)]:
+            with self.subTest(target=new_target):
+                self.send("2026-03-30", uid=uid, text="/goal 100")
+                self.record("2026-03-30", 80, uid)
+                self.send("2026-03-30", uid=uid, text=f"/goal {new_target}")
+                monday = progress(self.db, uid, "2026-03-30")
+                tuesday = progress(self.db, uid, "2026-03-31")
+                self.assertEqual((monday["today"], monday["target"]), (80, 100))
+                self.assertEqual((tuesday["debt"], tuesday["target"]), (20, new_target))
+
     def test_group_leaderboard_includes_estimates_once(self):
         self.send(text="/goal 100", group=True)
         self.record("2026-03-28", 10)

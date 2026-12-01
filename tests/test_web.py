@@ -227,6 +227,89 @@ class DashboardTest(unittest.TestCase):
         day = dashboard(self.db, GROUP, user, today, {"period": "day"})
         self.assertEqual([(row["id"], row["reps"]) for row in day["ranking"]], [(3, 0)])
 
+    def test_rest_waives_historical_targets_and_preserves_credited_reps(self):
+        for table in ("goals", "squat_goals"):
+            self.db.execute(
+                f"INSERT INTO {table} VALUES (1,'2026-03-30',10),(2,'2026-03-30',20)"
+            )
+        self.db.execute(
+            """INSERT INTO rest_schedules VALUES
+               (1,'2026-03-30','{0}'),(1,'2026-04-02','{3}'),(2,'2026-03-30','{0}')"""
+        )
+        self.db.execute("INSERT INTO rest_days VALUES (1,'2026-03-30')")
+        self.record(1, 1, "2026-03-30", "pushup", 12)
+        user = {"id": 1, "first_name": "One"}
+        today = date(2026, 4, 2)
+        board = dashboard(self.db, GROUP, user, today, {"period": "week"})
+        self.assertEqual(board["period_rest_days"], ["2026-03-30", "2026-04-02"])
+        self.assertEqual(board["exercises"]["pushup"]["period_target"], 20)
+        self.assertEqual(board["exercises"]["pushup"]["period_done"], 12)
+        self.assertEqual(board["exercises"]["squat"]["period_target"], 20)
+        self.assertEqual(board["exercises"]["squat"]["target"], 0)
+        self.assertEqual(board["exercises"]["squat"]["configured_target"], 10)
+        self.assertTrue(board["rest"]["is_rest_day"])
+        historical = dashboard(
+            self.db, GROUP, user, today, {"period": "day", "date": "2026-03-30"}
+        )
+        self.assertEqual(historical["exercises"]["pushup"]["period_target"], 0)
+        self.assertEqual(historical["period_rest_days"], ["2026-03-30"])
+        self.assertEqual(
+            [(row["id"], row["reps"]) for row in historical["ranking"]], [(1, 12)]
+        )
+        self.assertEqual(
+            dashboard(self.db, GROUP, user, today, {})["exercises"]["squat"][
+                "period_target"
+            ],
+            20,
+        )
+
+    def test_rest_requests_authenticate_and_only_write_the_viewer(self):
+        api = FakeTelegram()
+        server = start_web(
+            api,
+            GROUP,
+            ZoneInfo("UTC"),
+            port=0,
+            host="127.0.0.1",
+            connect_db=lambda: connect(self.dsn),
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        self.addCleanup(conn.close)
+        headers = {
+            "Authorization": "tma " + init_data(),
+            "Content-Type": "application/json",
+        }
+
+        def request(payload, expected_status):
+            conn.request("POST", "/api/rest", json.dumps(payload), headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, expected_status)
+            return json.load(response)
+
+        api.response = {"status": "left", "user": {"id": 1}}
+        request({"today": True}, 403)
+        api.response = {"status": "member", "user": {"id": 1}}
+        request({"uid": 2, "today": True}, 400)
+        request({"weekdays": [True]}, 400)
+        self.assertEqual(
+            request({"weekdays": [0, 1, 2]}, 409), {"error": "rest_quota_reached"}
+        )
+        scheduled = request({"weekdays": [0]}, 200)
+        self.assertEqual(scheduled["weekdays"], [0])
+        self.assertIsNotNone(scheduled["effective_day"])
+        rested = request({"today": True}, 200)
+        self.assertTrue(rested["rest_today"])
+        self.assertTrue(rested["is_rest_day"])
+        self.assertFalse(rested["can_rest_today"])
+        self.assertEqual(
+            self.db.execute("SELECT uid FROM rest_schedules").fetchall(), [{"uid": 1}]
+        )
+        self.assertEqual(
+            self.db.execute("SELECT uid FROM rest_days").fetchall(), [{"uid": 1}]
+        )
+
     def test_video_uses_registered_group_submission_and_streams_on_demand(self):
         self.record(7, 2, "2026-03-31", "squat", 13)
         allow_second_chunk = Event()

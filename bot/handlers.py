@@ -35,7 +35,9 @@ def stats_text(db, uid, day, exercise=None):
         return "\n\n".join(stats_text(db, uid, day, key) for key in EXERCISES)
     s = progress(db, uid, day, exercise)
     today = f"Сегодня: {s['today']}"
-    if s["target"]:
+    if s["is_rest_day"]:
+        parts = [f"{today}.", "День отдыха."]
+    elif s["target"]:
         parts = [
             f"{today} из {s['target']}.",
             f"Осталось сегодня: {s['remaining']}."
@@ -79,7 +81,9 @@ def leaderboard(db, day, page, view="top", exercise="pushup"):
                 info += f" · осталось сегодня {s['remaining']}"
             if s["target"] or s["debt"]:
                 info += f" · долг за прошлые дни {s['debt']}"
-        if not s["target"]:
+        if s["is_rest_day"]:
+            info += " · день отдыха"
+        elif not s["target"]:
             info += " · цель отключена" if s["goal_configured"] else " · цель не задана"
         lines.append(f"{rank}. {row['name']} — {info}")
     pages = []

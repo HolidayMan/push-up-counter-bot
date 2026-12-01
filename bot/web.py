@@ -16,7 +16,16 @@ from urllib.parse import parse_qsl
 
 from psycopg import sql
 
-from .ledger import GOAL_TABLES, connect, progress, set_goal
+from .ledger import (
+    GOAL_TABLES,
+    RestQuotaError,
+    connect,
+    progress,
+    rest_state,
+    set_goal,
+    set_rest_today,
+    set_rest_weekdays,
+)
 from .telegram import TelegramError
 
 STATIC_ROOT = Path(__file__).with_name("static")
@@ -207,27 +216,50 @@ def _history(db, group, uid, start, end, cursor):
     return history, None
 
 
+# Match the effective-dated ledger schedule for historical dates.
+REST_DAY_SQL = sql.SQL(
+    """(EXISTS (SELECT 1 FROM rest_days r WHERE r.uid={uid} AND r.day={day}::text)
+        OR COALESCE((
+            SELECT (EXTRACT(ISODOW FROM {day})::int - 1) = ANY(s.weekdays)
+            FROM rest_schedules s
+            WHERE s.uid={uid} AND s.day<={day}::text ORDER BY s.day DESC LIMIT 1
+        ),false))"""
+)
+
+
 def _ranking(db, exercise, start, end):
+    # Five consecutive days span at most two quota weeks, so at least one is a training day.
     rows = db.execute(
         sql.SQL(
-            """WITH starting_goals AS (
-                   SELECT DISTINCT ON (uid) uid,target FROM {goals}
-                   WHERE day<=%s ORDER BY uid,day DESC
+            """WITH spans AS (
+                   SELECT uid,day::date AS from_day,target,
+                       LEAD(day::date,1,%s::date+1) OVER (PARTITION BY uid ORDER BY day) AS to_day
+                   FROM {goals} WHERE day<=%s
                ), scores AS (
                    SELECT uid,SUM(reps) AS reps FROM credited_sets
                    WHERE exercise=%s AND day BETWEEN %s AND %s GROUP BY uid
                ), participants AS (
                    SELECT uid FROM scores
                    UNION
-                   SELECT uid FROM starting_goals WHERE target>0
-                   UNION
-                   SELECT uid FROM {goals} WHERE target>0 AND day>%s AND day<=%s
+                   SELECT g.uid FROM spans g
+                   WHERE g.target>0 AND g.to_day>%s::date AND EXISTS (
+                       SELECT 1 FROM generate_series(
+                           0, LEAST(4,g.to_day-GREATEST(g.from_day,%s::date)-1)
+                       ) AS days(offset_days)
+                       CROSS JOIN LATERAL (
+                           SELECT g.to_day-1-days.offset_days AS day
+                       ) d
+                       WHERE NOT {rest_day}
+                   )
                )
                SELECT p.uid AS id,p.name,COALESCE(s.reps,0) AS reps
                FROM participants JOIN people p USING(uid) LEFT JOIN scores s USING(uid)
                ORDER BY reps DESC,p.name,p.uid LIMIT 100"""
-        ).format(goals=sql.Identifier(GOAL_TABLES[exercise])),
-        (start, exercise, start, end, start, end),
+        ).format(
+            goals=sql.Identifier(GOAL_TABLES[exercise]),
+            rest_day=REST_DAY_SQL.format(uid=sql.SQL("g.uid"), day=sql.SQL("d.day")),
+        ),
+        (end, end, exercise, start, end, start, start),
     )
     return [dict(row, rank=rank) for rank, row in enumerate(rows, 1)]
 
@@ -249,20 +281,47 @@ def _period_progress(db, uid, exercise, start, end):
     return db.execute(
         sql.SQL(
             """WITH spans AS (
-                   SELECT day::date AS from_day,target,
+                   SELECT uid,day::date AS from_day,target,
                        LEAD(day::date,1,%s::date+1) OVER (ORDER BY day) AS to_day
-                   FROM {} WHERE uid=%s AND day<=%s
+                   FROM {goals} WHERE uid=%s AND day<=%s
                ), activity AS (
                    SELECT SUM(reps) AS reps FROM credited_sets
                    WHERE uid=%s AND exercise=%s AND day BETWEEN %s AND %s
                )
                SELECT COALESCE((SELECT reps FROM activity),0) AS period_done,
-                   COALESCE(SUM((LEAST(to_day,%s::date+1)-GREATEST(from_day,%s::date))
-                       * target::bigint),0)::bigint AS period_target
-               FROM spans WHERE to_day>%s::date"""
-        ).format(sql.Identifier(GOAL_TABLES[exercise])),
-        (end, uid, end, uid, exercise, start, end, end, start, start),
+                   COALESCE(SUM(g.target::bigint),0)::bigint AS period_target
+               FROM spans g
+               CROSS JOIN LATERAL generate_series(
+                   0, g.to_day-GREATEST(g.from_day,%s::date)-1
+               ) AS days(offset_days)
+               CROSS JOIN LATERAL (
+                   SELECT g.to_day-1-days.offset_days AS day
+               ) d
+               WHERE g.target>0 AND NOT {rest_day}"""
+        ).format(
+            goals=sql.Identifier(GOAL_TABLES[exercise]),
+            rest_day=REST_DAY_SQL.format(uid=sql.SQL("g.uid"), day=sql.SQL("d.day")),
+        ),
+        (end, uid, end, uid, exercise, start, end, start),
     ).fetchone()
+
+
+def _period_rest_days(db, uid, start, end):
+    if start == "0001-01-01":
+        return []
+    rows = db.execute(
+        sql.SQL(
+            """SELECT d.day::text AS day
+               FROM (SELECT %s::bigint AS uid,%s::date AS first_day,%s::date AS last_day) u
+               CROSS JOIN LATERAL generate_series(0,u.last_day-u.first_day) AS days(offset_days)
+               CROSS JOIN LATERAL (SELECT u.first_day+days.offset_days AS day) d
+               WHERE {rest_day} ORDER BY d.day"""
+        ).format(
+            rest_day=REST_DAY_SQL.format(uid=sql.SQL("u.uid"), day=sql.SQL("d.day"))
+        ),
+        (uid, start, end),
+    )
+    return [row["day"] for row in rows]
 
 
 def dashboard(db, group, user, today, query):
@@ -308,7 +367,11 @@ def dashboard(db, group, user, today, query):
     )
     first_day = db.execute(
         """SELECT LEAST((SELECT MIN(day) FROM sets),(SELECT MIN(day) FROM goals),
-                        (SELECT MIN(day) FROM squat_goals)) AS day"""
+                        (SELECT MIN(day) FROM squat_goals),
+                        (SELECT MIN(day) FROM rest_days WHERE day<=%s),
+                        (SELECT MIN(day) FROM rest_schedules
+                            WHERE day<=%s AND cardinality(weekdays)>0)) AS day""",
+        (day, day),
     ).fetchone()["day"]
     return {
         "day": day,
@@ -318,6 +381,8 @@ def dashboard(db, group, user, today, query):
         "end": end,
         "first_day": first_day,
         "exercises": exercises,
+        "rest": rest_state(db, uid, day),
+        "period_rest_days": _period_rest_days(db, uid, start, end),
         "history": history,
         "next_history": next_history,
         "chart": _chart(db, uid, end),
@@ -353,6 +418,29 @@ def save_goals(db, user, day, payload):
     if single:
         return dict(saved[exercise], exercise=exercise)
     return {"goals": saved}
+
+
+def save_rest(db, user, day, payload):
+    if not isinstance(payload, dict):
+        raise RequestError(400, "invalid_rest")
+    weekdays = payload.get("weekdays")
+    schedule = payload.keys() == {"weekdays"} and isinstance(weekdays, list)
+    if not schedule and not (payload.keys() == {"today"} and payload["today"] is True):
+        raise RequestError(400, "invalid_rest")
+    uid = user["id"]
+    try:
+        with db.transaction():
+            db.execute(
+                "INSERT INTO people VALUES(%s,%s) ON CONFLICT(uid) DO NOTHING",
+                (uid, _name(user)),
+            )
+            if schedule:
+                return set_rest_weekdays(db, uid, day, weekdays)
+            return set_rest_today(db, uid, day)
+    except RestQuotaError:
+        raise RequestError(409, "rest_quota_reached") from None
+    except ValueError:
+        raise RequestError(400, "invalid_rest") from None
 
 
 class MiniAppHandler(BaseHTTPRequestHandler):
@@ -446,12 +534,13 @@ class MiniAppHandler(BaseHTTPRequestHandler):
             return
         dashboard_request = self.command == "GET" and path == "/api/dashboard"
         goal_request = self.command == "POST" and path == "/api/goals"
+        rest_request = self.command == "POST" and path == "/api/rest"
         video_request = (
             re.fullmatch(r"/api/video/([1-9][0-9]{0,15})", path)
             if self.command == "GET" and not query
             else None
         )
-        if not (dashboard_request or goal_request or video_request):
+        if not (dashboard_request or goal_request or rest_request or video_request):
             raise RequestError(404, "not_found")
         auth = self.headers.get_all("Authorization", [])
         if len(auth) != 1:
@@ -467,10 +556,13 @@ class MiniAppHandler(BaseHTTPRequestHandler):
                 result = dashboard(db, self.server.group, user, today, _query(query))
         else:
             if query:
-                raise RequestError(400, "invalid_goal")
+                raise RequestError(
+                    400, "invalid_rest" if rest_request else "invalid_goal"
+                )
             payload = self._body()
             with closing(self.server.connect_db()) as db:
-                result = save_goals(db, user, today.isoformat(), payload)
+                save = save_rest if rest_request else save_goals
+                result = save(db, user, today.isoformat(), payload)
         if dashboard_request:
             result["timezone"] = self.server.zone.key
         self._json(200, result)
