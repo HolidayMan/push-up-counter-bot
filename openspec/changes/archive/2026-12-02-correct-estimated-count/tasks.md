@@ -1,0 +1,2 @@
+- [x] Implement reply matching, authorization and atomic replacement.
+- [x] Cover both exercises, attribution, replay and message editing.

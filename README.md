@@ -22,6 +22,8 @@ A Telegram group bot that counts push-ups and squats in video notes and regular 
 
 Use `/goal squat 100` to change only the squat target. Use `/daily squat` or `/top squat` for squat rankings. The exercise buttons switch tables.
 
+Reply to an approximate count with the correct whole number (including zero). The athlete or a Telegram group administrator can replace the count for the original exercise and day. The bot edits its result message.
+
 ## Telegram Mini App
 
 Set `ADMIN_TELEGRAM_USER_ID` in the private environment file to the numeric Telegram ID of the owner. The owner sees a read-only operations screen with queue health and recent recognition results. An empty value disables access.

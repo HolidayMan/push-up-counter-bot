@@ -4,6 +4,7 @@ import time
 from datetime import datetime
 
 from .ledger import (
+    correct_estimate,
     group_progress,
     post,
     progress,
@@ -165,7 +166,15 @@ def goal_reply(db, uid, day, args):
 
 
 def handle(
-    db, update, *, group, zone, username, miniapp_url="", has_main_web_app=False
+    db,
+    update,
+    *,
+    group,
+    zone,
+    username,
+    miniapp_url="",
+    has_main_web_app=False,
+    is_admin=None,
 ):
     callback = update.get("callback_query", {})
     msg = callback.get("message") or update.get("message") or {}
@@ -209,6 +218,28 @@ def handle(
             return
         video = msg.get("video_note") or msg.get("video")
         topic = msg.get("message_thread_id") if msg.get("is_topic_message") else None
+        target = msg.get("reply_to_message") or {}
+        if (
+            not callback
+            and not video
+            and not msg.get("forward_origin")
+            and target.get("message_id")
+            and len(words) == 1
+            and words[0].isascii()
+            and words[0].isdigit()
+            and len(words[0]) <= 6
+        ):
+            correct_estimate(
+                db,
+                cid,
+                target["message_id"],
+                uid,
+                int(words[0]),
+                is_admin,
+                msg["message_id"],
+                topic,
+            )
+            return
         if cmd == "/reps" and not video:
             if miniapp_url:
                 post(

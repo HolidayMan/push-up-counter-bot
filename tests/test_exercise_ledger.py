@@ -201,5 +201,5 @@ class ExerciseLedgerTest(unittest.TestCase):
         ).fetchone()["payload"]
         self.assertEqual(
             json.loads(payload)["text"],
-            "Засчитано приседаний: 12. Количество приблизительное.",
+            "Засчитано приседаний: 12. Количество приблизительное. Чтобы исправить, ответьте числом.",
         )

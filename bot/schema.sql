@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS sets (
     received_at bigint NOT NULL, origin_kind text NOT NULL, file_unique_id text, sha256 text,
     status_message_id bigint
 );
+CREATE INDEX IF NOT EXISTS set_status_message ON sets(status_message_id) WHERE status_message_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS user_day ON sets(uid, day);
 CREATE UNIQUE INDEX IF NOT EXISTS active_file_unique_id ON sets(file_unique_id)
     WHERE status IN ('queued','counted','estimated','unresolved');
