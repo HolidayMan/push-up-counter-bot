@@ -46,6 +46,14 @@ def meta(db, key, default=""):
     return row["value"] if row else default
 
 
+def quiet_mode_enabled(db):
+    return meta(db, "quiet_mode", "1") == "1"
+
+
+def set_quiet_mode(db, enabled):
+    remember(db, "quiet_mode", int(enabled))
+
+
 def progress(db, uid, day, exercise="pushup"):
     return group_progress(db, [uid], day, exercise)[uid]
 
@@ -867,5 +875,5 @@ def complete(db, job, result, chat):
                 reply=job["mid"],
                 topic=job["topic"],
                 track_status=True,
-                react=high_confidence,
+                react=high_confidence and quiet_mode_enabled(db),
             )

@@ -82,6 +82,7 @@ class PagesFrontendTest(unittest.TestCase):
         for path, method in (
             ("/api/dashboard?period=week", "GET"),
             ("/api/admin", "GET"),
+            ("/api/admin/quiet-mode", "POST"),
             ("/api/goals", "POST"),
             ("/api/sets/42/delete", "POST"),
             ("/api/video/42", "GET"),
@@ -234,27 +235,39 @@ class AuthenticationTest(unittest.TestCase):
                 self.subTest(configured=configured),
                 patch.dict(os.environ, {"ADMIN_TELEGRAM_USER_ID": configured}),
             ):
-                conn.request("GET", "/api/admin", headers=headers)
-                response = conn.getresponse()
-                self.assertEqual(response.status, 403)
-                self.assertEqual(json.load(response), {"error": "admin_required"})
+                for method, path in (
+                    ("GET", "/api/admin"),
+                    ("POST", "/api/admin/quiet-mode"),
+                ):
+                    conn.request(method, path, headers=headers)
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, 403)
+                    self.assertEqual(json.load(response), {"error": "admin_required"})
 
         with patch.dict(os.environ, {"ADMIN_TELEGRAM_USER_ID": "1"}):
-            conn.request("GET", "/api/admin")
-            response = conn.getresponse()
-            self.assertEqual(response.status, 401)
-            response.read()
+            for method, path in (
+                ("GET", "/api/admin"),
+                ("POST", "/api/admin/quiet-mode"),
+            ):
+                conn.request(method, path)
+                response = conn.getresponse()
+                self.assertEqual(response.status, 401)
+                response.read()
             conn.request("POST", "/api/admin", headers=headers)
             response = conn.getresponse()
             self.assertEqual(response.status, 404)
             response.read()
             api.response = {"status": "left", "user": {"id": 1}}
-            conn.request("GET", "/api/admin", headers=headers)
-            response = conn.getresponse()
-            self.assertEqual(response.status, 403)
-            self.assertEqual(
-                json.load(response), {"error": "group_membership_required"}
-            )
+            for method, path in (
+                ("GET", "/api/admin"),
+                ("POST", "/api/admin/quiet-mode"),
+            ):
+                conn.request(method, path, headers=headers)
+                response = conn.getresponse()
+                self.assertEqual(response.status, 403)
+                self.assertEqual(
+                    json.load(response), {"error": "group_membership_required"}
+                )
 
 
 class DeleteSetRequestTest(unittest.TestCase):
@@ -332,6 +345,66 @@ class DashboardTest(unittest.TestCase):
         else:
             result.update(status="counted", count=count)
         complete(self.db, job, result, GROUP)
+
+    def test_owner_quiet_mode_persists_and_controls_new_results(self):
+        server = start_web(
+            FakeTelegram(),
+            GROUP,
+            ZoneInfo("UTC"),
+            port=0,
+            host="127.0.0.1",
+            connect_db=lambda: connect(self.dsn),
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        self.addCleanup(conn.close)
+        headers = {
+            "Authorization": "tma " + init_data(),
+            "Content-Type": "application/json",
+        }
+        with patch.dict(os.environ, {"ADMIN_TELEGRAM_USER_ID": "1"}):
+            conn.request("GET", "/api/admin", headers=headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertIs(json.load(response)["quiet_mode"], True)
+
+            conn.request("POST", "/api/admin/quiet-mode", '{"quiet_mode":0}', headers)
+            response = conn.getresponse()
+            self.assertEqual(response.status, 400)
+            self.assertEqual(json.load(response), {"error": "invalid_quiet_mode"})
+
+            for mid, enabled in ((1, False), (2, True)):
+                payload = {"quiet_mode": enabled}
+                conn.request(
+                    "POST", "/api/admin/quiet-mode", json.dumps(payload), headers
+                )
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(json.load(response), payload)
+                conn.request("GET", "/api/admin", headers=headers)
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertIs(json.load(response)["quiet_mode"], enabled)
+
+                job = self.db.execute(
+                    """INSERT INTO sets(mid,uid,day,file_id,sent,received_at,submitted_by,origin_kind)
+                       VALUES (%s,1,'2026-03-28',%s,0,0,1,'direct') RETURNING *""",
+                    (mid, str(mid)),
+                ).fetchone()
+                complete(
+                    self.db,
+                    job,
+                    {"status": "counted", "count": 12, "quorum": {"confirmations": 2}},
+                    GROUP,
+                )
+        outbox = self.db.execute(
+            "SELECT status_for,react FROM outbox ORDER BY status_for"
+        ).fetchall()
+        self.assertEqual(
+            outbox,
+            [{"status_for": 1, "react": False}, {"status_for": 2, "react": True}],
+        )
 
     def test_admin_overview_uses_received_day_and_sanitizes_recognition_details(self):
         for mid, exercise, count, estimated in (

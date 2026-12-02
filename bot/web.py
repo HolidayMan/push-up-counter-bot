@@ -26,10 +26,12 @@ from .ledger import (
     connect,
     delete_own_set,
     progress,
+    quiet_mode_enabled,
     reconcile_completed_rest,
     reschedule_rest,
     rest_state,
     set_goal,
+    set_quiet_mode,
     set_rest_today,
     set_rest_weekdays,
     set_training_attendance,
@@ -50,6 +52,7 @@ PAGES_ORIGIN = "https://holidayman.github.io"
 PAGES_FRONTEND = PAGES_ORIGIN + "/push-up-counter-bot/"
 VIDEO_PATH = re.compile(r"/api/video/([1-9][0-9]{0,15})")
 DELETE_SET_PATH = re.compile(r"/api/sets/([1-9][0-9]{0,15})/delete")
+QUIET_MODE_PATH = "/api/admin/quiet-mode"
 CORS_HEADERS = {"authorization", "content-type"}
 HISTORY_SIZE = 100
 MAX_INIT_DATA_AGE = 3600
@@ -766,6 +769,7 @@ def admin_overview(db, group, today, zone):
     revision = os.getenv("BOT_REVISION", "")
     return {
         "timezone": zone.key,
+        "quiet_mode": quiet_mode_enabled(db),
         "revision": revision
         if re.fullmatch(r"(?:dev|[0-9a-f]{7,64})", revision)
         else None,
@@ -1003,6 +1007,7 @@ class MiniAppHandler(BaseHTTPRequestHandler):
             return
         dashboard_request = self.command == "GET" and path == "/api/dashboard"
         admin_request = self.command == "GET" and path == "/api/admin"
+        quiet_mode_request = self.command == "POST" and path == QUIET_MODE_PATH
         mutation = MUTATIONS.get(path) if self.command == "POST" else None
         delete_request = (
             DELETE_SET_PATH.fullmatch(path) if self.command == "POST" else None
@@ -1013,6 +1018,7 @@ class MiniAppHandler(BaseHTTPRequestHandler):
         if not (
             dashboard_request
             or admin_request
+            or quiet_mode_request
             or mutation
             or video_request
             or delete_request
@@ -1026,14 +1032,30 @@ class MiniAppHandler(BaseHTTPRequestHandler):
             self._video(int(video_request[1]))
             return
         today = datetime.now(self.server.zone).date()
-        if admin_request:
+        if admin_request or quiet_mode_request:
             if user["id"] != _admin_user_id():
                 raise RequestError(403, "admin_required")
             if query:
                 raise RequestError(400, "invalid_request")
-            with closing(self.server.connect_db()) as db, db.transaction():
-                db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                result = admin_overview(db, self.server.group, today, self.server.zone)
+            if quiet_mode_request:
+                payload = self._body()
+                if (
+                    not isinstance(payload, dict)
+                    or payload.keys() != {"quiet_mode"}
+                    or type(payload["quiet_mode"]) is not bool
+                ):
+                    raise RequestError(400, "invalid_quiet_mode")
+                with closing(self.server.connect_db()) as db:
+                    set_quiet_mode(db, payload["quiet_mode"])
+                result = payload
+            else:
+                with closing(self.server.connect_db()) as db, db.transaction():
+                    db.execute(
+                        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+                    )
+                    result = admin_overview(
+                        db, self.server.group, today, self.server.zone
+                    )
         elif dashboard_request:
             with closing(self.server.connect_db()) as db, db.transaction():
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -1100,7 +1122,11 @@ class MiniAppHandler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self):
         path, _, _ = self.path.partition("?")
-        if path in MUTATIONS or DELETE_SET_PATH.fullmatch(path):
+        if (
+            path == QUIET_MODE_PATH
+            or path in MUTATIONS
+            or DELETE_SET_PATH.fullmatch(path)
+        ):
             method = "POST"
         elif path in ("/api/dashboard", "/api/admin") or VIDEO_PATH.fullmatch(path):
             method = "GET"
