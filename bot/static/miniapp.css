@@ -126,6 +126,15 @@ a.action{display:inline-block;text-decoration:none}
 .admin-submissions .line>strong{font-size:14px}
 .admin-heading{flex-wrap:wrap;margin:20px 0 16px}
 .admin-heading h1{margin:0}
+.quiet-switch{position:relative;min-width:48px;min-height:44px}
+.quiet-switch::before,.quiet-switch::after{content:"";position:absolute;top:50%;transform:translateY(-50%)}
+.quiet-switch::before{inset-inline:0;height:26px;border-radius:20px;background:#737b70}
+.quiet-switch::after{inset-inline-start:4px;width:18px;height:18px;border-radius:50%;background:#fff}
+.quiet-switch[aria-checked="true"]::before{background:#d5f780}
+.quiet-switch[aria-checked="true"]::after{inset-inline-start:26px;background:#263119}
+.quiet-switch:disabled{opacity:.6}
+#quiet-mode-description{margin:0}
+
 
 .hero .goal-target{font-size:clamp(17px,3vw,24px);letter-spacing:-.04em;font-weight:650}
 .goal-complete{background:radial-gradient(ellipse at 90% 15%,#fff5b4,transparent 58%),#d5f780;box-shadow:0 3px 20px #a0c44b36}

@@ -43,7 +43,7 @@ def analyze_job(api, job, backend, cache, database):
 
 def deliver(api, db):
     for row in db.execute(
-        """SELECT o.id,o.payload,o.status_for,s.status_message_id FROM outbox o
+        """SELECT o.id,o.payload,o.status_for,o.react,s.status_message_id FROM outbox o
            LEFT JOIN sets s ON s.mid=o.status_for
            WHERE o.ready<=%s AND o.failed=0 ORDER BY o.id LIMIT 6""",
         (time.time(),),
@@ -57,6 +57,13 @@ def deliver(api, db):
                     chat_id=payload["chat_id"],
                     message_id=status_id,
                     text=payload["text"],
+                )
+            elif row["react"]:
+                api.call(
+                    "setMessageReaction",
+                    chat_id=payload["chat_id"],
+                    message_id=row["status_for"],
+                    reaction=[{"type": "emoji", "emoji": "👍"}],
                 )
             else:
                 sent = api.call("sendMessage", **payload)
@@ -81,7 +88,7 @@ def deliver(api, db):
                     "UPDATE outbox SET ready=%s,failed=%s WHERE id=%s",
                     (time.time() + max(5, exc.delay), int(terminal), row["id"]),
                 )
-            logging.warning("Reply delivery failed: status %s", exc.status)
+            logging.warning("Notification delivery failed: status %s", exc.status)
             if not terminal:
                 break
         else:

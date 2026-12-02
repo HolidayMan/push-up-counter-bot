@@ -286,14 +286,6 @@ def handle(
                     unique,
                 ),
             )
-            post(
-                db,
-                cid,
-                "Считаю повторы…",
-                track_status=True,
-                reply=msg["message_id"],
-                topic=topic,
-            )
             return
         action = callback.get("data") if callback else cmd.lstrip("/")
         view, *params = (action or "").split(":")

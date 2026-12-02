@@ -104,7 +104,7 @@ async function api(path, options = {}) {
       if (Object.hasOwn(messages, error.error)) throw new Error(messages[error.error]);
     }
     if (response.status === 401 || response.status === 403) {
-      if (path === "/api/admin" && response.status === 403) throw new Error("Нет доступа к разделу.");
+      if (path.startsWith("/api/admin") && response.status === 403) throw new Error("Нет доступа к разделу.");
       throw new Error("Откройте REPS из группы или меню бота в Telegram.");
     }
     throw new Error("Не удалось получить данные. Попробуйте ещё раз.");
@@ -575,12 +575,14 @@ function adminEntry(entry, formatter) {
   const outcome = Object.hasOwn(adminStatuses, status) ? adminStatuses[status] : "Нет результата";
   const explanation = Object.hasOwn(adminReasons, reason) ? adminReasons[reason] :
     status === "error" ? "Видео не удалось обработать." : "";
+  const confidence = { high: "Высокая уверенность", limited: "Ограниченная уверенность" }[entry.count_confidence];
   const measurements = [["pose", "Поза"], ["motion", "Движение"], ["vision", "Визуальная проверка"]]
     .filter(([key]) => Number.isFinite(votes?.[key])).map(([key, label]) => label + " " + votes[key]);
   return `<li class="line"><span><strong>${escapeHtml(person)}</strong> · ${exercises[exercise] ?? "Упражнение не определено"}</span>
     <strong>${reps == null ? "" : escapeHtml(reps) + " повт. · "}${outcome}</strong>
     ${receivedAt != null ? `<small class="muted">В группе: ${formatter.format(new Date(receivedAt * 1000))}</small>` : ""}
     ${explanation ? `<small>${explanation}</small>` : ""}
+    ${confidence ? `<small class="muted">${confidence}</small>` : ""}
     ${measurements.length ? `<small class="muted">${measurements.join(" · ")}</small>` : ""}
     ${isTelegramVideoLink(entry.video_url) ? `<small><a data-telegram href="${escapeHtml(entry.video_url)}">Открыть в Telegram</a></small>` : ""}</li>`;
 }
@@ -589,7 +591,7 @@ function adminSummary({ timezone, revision, queue, outbox, processing, recent })
   return `${revision ? `<p class="muted">Версия бота ${escapeHtml(revision)}</p>` : ""}
     <h2>Очередь</h2>${adminCounts([
       ["Видео в очереди", queue.pending], ["На повторной обработке", queue.retries],
-      ["Ответы в очереди", outbox.pending], ["Ошибки доставки", outbox.failed],
+      ["Уведомления в очереди", outbox.pending], ["Ошибки доставки", outbox.failed],
     ])}
     <h2>Результаты обработки</h2>
     <p class="muted">${formatDate(processing.start)} — ${formatDate(processing.end)} · Сохранённые отправки по дате появления в группе</p>
@@ -621,13 +623,53 @@ async function loadAdmin(route) {
   }
 }
 
+async function saveQuietMode(route) {
+  route.savingQuietMode = true;
+  route.quietModeStatus = "Сохраняем…";
+  render();
+  try {
+    const response = await api("/api/admin/quiet-mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ quiet_mode: !route.data.quiet_mode }),
+      signal: route.controller.signal,
+    });
+    const settings = await response.json();
+    route.data.quiet_mode = settings.quiet_mode;
+    route.quietModeStatus = "Сохранено.";
+  } catch (error) {
+    route.quietModeStatus = error.message || "Не удалось сохранить настройку.";
+  } finally {
+    route.savingQuietMode = false;
+    if (state.route.at(-1) === route) {
+      render();
+      view.querySelector("[data-admin-quiet-mode]")?.focus({ preventScroll: true });
+    }
+  }
+}
+
+function adminQuietMode(route) {
+  const enabled = route.data?.quiet_mode;
+  if (typeof enabled !== "boolean") return "";
+  return `<section class="panel">
+    <div class="row"><strong id="quiet-mode-label">Тихий режим</strong>
+      <button type="button" role="switch" class="quiet-switch" data-admin-quiet-mode
+        aria-labelledby="quiet-mode-label" aria-describedby="quiet-mode-description"
+        aria-checked="${enabled}" ${route.loading || route.savingQuietMode ? "disabled" : ""}></button>
+    </div>
+    <p id="quiet-mode-description" class="muted">Уверенные результаты приходят как 👍 на видео. В выключенном режиме бот пишет число повторений в чат.</p>
+    <small role="status">${escapeHtml(route.quietModeStatus ?? "")}</small>
+  </section>`;
+}
+
 function adminPage(route) {
   return `<button data-back class="back">‹ Назад</button>
     <div class="row admin-heading"><h1>Работа бота</h1>
-      <button class="action" data-admin-refresh ${route.loading ? "disabled" : ""}>Обновить</button>
+      <button class="action" data-admin-refresh ${route.loading || route.savingQuietMode ? "disabled" : ""}>Обновить</button>
     </div>
     ${route.loading ? '<p role="status">Загружаем данные…</p>' : ""}
     ${route.error ? `<div class="panel"><p role="alert">${escapeHtml(route.error)}</p></div>` : ""}
+    ${adminQuietMode(route)}
     ${route.data ? adminSummary(route.data) : ""}`;
 }
 
@@ -710,7 +752,11 @@ document.addEventListener("click", (event) => {
     view.querySelector("[data-back]")?.focus({ preventScroll: true });
   } else if ("adminRefresh" in action) {
     const route = state.route.at(-1);
-    if (data?.is_admin === true && route?.admin && !route.loading) loadAdmin(route);
+    if (data?.is_admin === true && route?.admin && !route.loading && !route.savingQuietMode) loadAdmin(route);
+    return;
+  } else if ("adminQuietMode" in action) {
+    const route = state.route.at(-1);
+    if (data?.is_admin === true && route?.admin && !route.loading && !route.savingQuietMode) saveQuietMode(route);
     return;
   } else if (action.tab && (action.tab !== state.tab || state.route.at(-1)?.admin)) {
     state.route.at(-1)?.controller?.abort();
