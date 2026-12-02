@@ -777,8 +777,13 @@ def complete(db, job, result, chat):
     high_confidence = (
         status == "counted"
         and reps > 0
-        and type(confirmations) is int
-        and confirmations >= 2
+        and (
+            exercise == "pushup"
+            and type(confirmations) is int
+            and confirmations >= 2
+            or exercise == "squat"
+            and result.get("bilateral_pose_agreement") is True
+        )
         and not result.get("technical_errors")
     )
     squat_credit = credited and exercise == "squat"
@@ -791,6 +796,7 @@ def complete(db, job, result, chat):
             "bottom_times_s",
             "classification_source",
             "motion_fallback",
+            "bilateral_pose_agreement",
             "quorum",
             "reason",
             "sample_counts",

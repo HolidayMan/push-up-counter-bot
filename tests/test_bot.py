@@ -436,6 +436,30 @@ class BotTest(unittest.TestCase):
         detail = self.db.execute("SELECT detail FROM sets").fetchone()["detail"]
         self.assertEqual(json.loads(detail)["count_confidence"], "high")
 
+    def test_squat_with_bilateral_pose_agreement_reacts(self):
+        mid = self.send(video=True)
+        job = self.db.execute("SELECT * FROM sets").fetchone()
+        complete(
+            self.db,
+            job,
+            {
+                "status": "counted",
+                "exercise": "squat",
+                "count": 8,
+                "bilateral_pose_agreement": True,
+            },
+            -42,
+        )
+        api = Mock()
+        deliver(api, self.db)
+        api.call.assert_called_once_with(
+            "setMessageReaction",
+            chat_id=-42,
+            message_id=mid,
+            reaction=[{"type": "emoji", "emoji": "👍"}],
+        )
+        self.assertEqual(progress(self.db, 11, "2026-03-28", "squat")["total"], 8)
+
     def test_reaction_rejection_preserves_credit_without_chat_reply(self):
         self.send(video=True)
         job = self.db.execute("SELECT * FROM sets").fetchone()

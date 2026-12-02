@@ -204,11 +204,23 @@ def _smooth_feet(poses):
     return smoothed
 
 
-def _cycles(poses, fps):
+def _cycle_tracks(poses, fps):
     poses = _smooth_feet(poses)
-    left, right = (_squat_cycles(poses, side, fps) for side in (0, 1))
-    primary, secondary = sorted((left, right), key=len, reverse=True)
+    return _squat_cycles(poses, 0, fps), _squat_cycles(poses, 1, fps)
+
+
+def _cycles(poses, fps):
+    primary, secondary = sorted(_cycle_tracks(poses, fps), key=len, reverse=True)
     return _merge_cycles(primary, secondary, fps)
+
+
+def _bilateral_agreement(poses, tracks, fps):
+    left, right = tracks
+    return (
+        len(left) == len(right) >= 2
+        and all(any(pair) for pair in poses)
+        and all(abs(a.bottom - b.bottom) <= fps * 0.25 for a, b in zip(left, right))
+    )
 
 
 def squat_events(poses, fps):
@@ -268,7 +280,9 @@ def classify_squats(path):
         for side, arm in enumerate(arms):
             arm.update(frame / FPS, elbow_signal(points, side))
 
-    cycles = _cycles(legs, FPS)
+    tracks = _cycle_tracks(legs, FPS)
+    primary, secondary = sorted(tracks, key=len, reverse=True)
+    cycles = _merge_cycles(primary, secondary, FPS)
     strict_cycles = cycles
     motion_fallback = False
     motion_candidates = []
@@ -334,12 +348,18 @@ def classify_squats(path):
             )
         else:
             cycles = _merge_cycles(cycles, _cycles(inset_legs, FPS), FPS)
+    confirmed = (
+        not motion_fallback
+        and len(cycles) == len(tracks[0])
+        and _bilateral_agreement(legs, tracks, FPS)
+    )
     return {
-        "status": "estimated",
+        "status": "counted" if confirmed else "estimated",
         "exercise": "squat",
         "motion_fallback": motion_fallback,
-        "count": None,
-        "estimate": len(cycles),
+        "bilateral_pose_agreement": confirmed,
+        "count": len(cycles) if confirmed else None,
+        "estimate": None if confirmed else len(cycles),
         "bottom_times_s": [round(cycle.bottom / FPS, 3) for cycle in cycles],
     }
 

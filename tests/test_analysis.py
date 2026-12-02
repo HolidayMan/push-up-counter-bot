@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 from bot.analysis import best_effort_count
-from bot.squats import LegPose, squat_events
+from bot.squats import LegPose, _bilateral_agreement, _cycle_tracks, squat_events
 
 
 class ReviewTest(unittest.TestCase):
@@ -240,6 +240,17 @@ class SquatCyclesTest(unittest.TestCase):
     def test_counts_frontal_depth_and_deduplicates_leg_tracks(self):
         poses = [(leg, leg) for leg in self.cycle * 2]
         self.assertEqual(squat_events(poses, 8), [0.5, 1.125])
+
+    def test_confidence_requires_two_synchronized_tracks_and_visible_coverage(self):
+        full = [(leg, leg) for leg in self.cycle * 2]
+        occluded = [(leg, None) for leg in self.cycle * 2]
+        gap = full[:5] + [(None, None)] + full[5:]
+        for poses, expected in ((full, True), (occluded, False), (gap, False)):
+            with self.subTest(expected=expected):
+                self.assertEqual(len(squat_events(poses, 8)), 2)
+                self.assertEqual(
+                    _bilateral_agreement(poses, _cycle_tracks(poses, 8), 8), expected
+                )
 
     def test_accepts_occluded_far_leg_when_near_leg_is_visible(self):
         poses = [(leg, None) for leg in self.cycle]

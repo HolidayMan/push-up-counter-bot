@@ -21,12 +21,17 @@ The bot SHALL accept video notes and regular videos in the configured group. It 
 
 ### Requirement: Report the decision in one reply
 
-The bot SHALL credit confirmed counts and numerical estimates once. For a new submission with a positive count confirmed by at least two recognition methods and free of technical errors, the bot SHALL react with 👍 to the submitted video. The bot SHALL reply with the credited count for estimates and explain uncredited outcomes. An existing counting message from a previous deployment SHALL be edited with the result.
+The bot SHALL credit confirmed counts and numerical estimates once. For a new submission without technical errors, the bot SHALL react with 👍 when a positive push-up count is confirmed by at least two recognition methods or both legs independently identify at least two synchronized squat cycles with visible pose coverage across the clip. The bot SHALL reply with the credited count for estimates and explain uncredited outcomes. An existing counting message from a previous deployment SHALL be edited with the result.
 
 #### Scenario: Confirm a count
 
 - **WHEN** a video yields a positive count with at least two confirmations and no technical error
 - **THEN** the bot adds 👍 to the video, credits the count once and leaves the count available in REPS.
+
+#### Scenario: Confirm a squat count
+
+- **WHEN** both legs complete the same two or more synchronized squat cycles and at least one leg remains visible throughout the recording
+- **THEN** the bot adds 👍 to the video and credits the squat count.
 
 #### Scenario: An estimate is returned
 
