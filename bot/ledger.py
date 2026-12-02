@@ -722,6 +722,54 @@ def delete_own_set(db, chat_id, user_id, set_id):
         return True
 
 
+def correct_estimate(db, chat, status_id, uid, reps, is_admin, reply, topic):
+    """Replace the original exercise credit inside the update transaction."""
+    row = db.execute(
+        """SELECT s.*, c.estimated AS squat_estimated, p.name
+           FROM sets s JOIN people p USING(uid) LEFT JOIN squat_credits c USING(mid)
+           WHERE s.status_message_id=%s FOR UPDATE OF s""",
+        (status_id,),
+    ).fetchone()
+    if not row:
+        return
+    detail = json.loads(row["detail"] or "{}")
+    squat = row["squat_estimated"] is not None
+    if row["status"] != ("unresolved" if squat else "counted"):
+        return
+    if not (
+        row["squat_estimated"]
+        or row["estimate"] is not None
+        or "corrected_by" in detail
+    ):
+        return
+    if uid != row["uid"] and not (is_admin and is_admin(chat, uid)):
+        post(
+            db,
+            chat,
+            "Исправить количество может автор подхода или администратор группы.",
+            reply=reply,
+            topic=topic,
+        )
+        return
+    detail["corrected_by"] = uid
+    db.execute("SELECT uid FROM people WHERE uid=%s FOR NO KEY UPDATE", (row["uid"],))
+    if squat:
+        db.execute(
+            "UPDATE squat_credits SET reps=%s,estimated=false WHERE mid=%s",
+            (reps, row["mid"]),
+        )
+    db.execute(
+        """UPDATE sets SET reps=%s, estimate=NULL, detail=%s WHERE mid=%s""",
+        (None if squat else reps, json.dumps(detail), row["mid"]),
+    )
+    reconcile_completed_rest(db, row["uid"], row["day"])
+    label = "приседаний" if squat else "отжиманий"
+    text = f"Засчитано {label}: {reps}. Исправлено."
+    if row["origin_kind"] == "forward":
+        text += f" Участник: {row['name']}."
+    post(db, chat, text, reply=row["mid"], topic=row["topic"], track_status=True)
+
+
 def _unresolved_reason(result):
     reason = result.get("reason")
     if reason == "mixed_exercises":
@@ -852,7 +900,9 @@ def complete(db, job, result, chat):
                 exercise_label = "приседаний" if squat_credit else "отжиманий"
                 label = f"Засчитано {exercise_label}: {reps}."
                 if status == "estimated":
-                    label += " Количество приблизительное."
+                    label += (
+                        " Количество приблизительное. Чтобы исправить, ответьте числом."
+                    )
             elif status == "unresolved":
                 label = f"Подход не засчитан: {_unresolved_reason(result)}."
             elif status == "duplicate":

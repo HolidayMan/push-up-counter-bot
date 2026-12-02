@@ -43,6 +43,8 @@ class BotTest(unittest.TestCase):
         video=False,
         origin=None,
         stable_id=None,
+        reply_to=None,
+        is_admin=None,
         miniapp_url="",
         has_main_web_app=False,
         topic=None,
@@ -59,6 +61,8 @@ class BotTest(unittest.TestCase):
             text=text,
         )
         msg["from"] = dict(id=uid, first_name="Person " + str(uid))
+        if reply_to is not None:
+            msg["reply_to_message"] = {"message_id": reply_to}
         if topic is not None:
             msg.update(is_topic_message=True, message_thread_id=topic)
         if video:
@@ -73,6 +77,7 @@ class BotTest(unittest.TestCase):
             group=-42,
             zone=ZONE,
             username="testbot",
+            is_admin=is_admin,
             miniapp_url=miniapp_url,
             has_main_web_app=has_main_web_app,
         )
@@ -86,6 +91,40 @@ class BotTest(unittest.TestCase):
         result = {"status": "counted", "count": reps}
         complete(self.db, job, result, uid)
         complete(self.db, job, result, uid)
+
+    def test_reply_replaces_estimate_for_original_athlete_and_day(self):
+        day = "2026-03-28"
+        for exercise in ("pushup", "squat"):
+            mid = self.send(day, video=True)
+            job = self.db.execute("SELECT * FROM sets WHERE mid=%s", (mid,)).fetchone()
+            complete(
+                self.db,
+                job,
+                {"status": "estimated", "exercise": exercise, "estimate": 26},
+                -42,
+            )
+            api = Mock()
+            status_id = mid + 1000
+            api.call.return_value = {"message_id": status_id}
+            deliver(api, self.db)
+            self.send(text="28", uid=12, reply_to=status_id, is_admin=lambda *_: False)
+            self.send(text="31", reply_to=mid)
+            self.assertEqual(progress(self.db, 11, day, exercise)["today"], 26)
+            self.send(
+                "2026-03-29",
+                text="27",
+                uid=12,
+                reply_to=status_id,
+                is_admin=lambda *_: True,
+            )
+            self.assertEqual(progress(self.db, 11, day, exercise)["today"], 27)
+            self.assertEqual(progress(self.db, 12, day, exercise)["total"], 0)
+            deliver(api, self.db)
+            self.assertEqual(api.call.call_args.args, ("editMessageText",))
+            self.assertEqual(api.call.call_args.kwargs["message_id"], status_id)
+            self.send(text="0", reply_to=status_id)
+            self.assertEqual(progress(self.db, 11, day, exercise)["total"], 0)
+            deliver(api, self.db)
 
     def test_miniapp_launches_from_group_and_private_chat(self):
         url = "https://example.test"
@@ -208,7 +247,8 @@ class BotTest(unittest.TestCase):
             deliver(api, self.db)
         self.assertTrue(
             any(
-                reply["text"] == "Засчитано отжиманий: 35. Количество приблизительное."
+                reply["text"]
+                == "Засчитано отжиманий: 35. Количество приблизительное. Чтобы исправить, ответьте числом."
                 for reply in api.sent
             )
         )
