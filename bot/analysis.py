@@ -27,6 +27,35 @@ def _overlapping_pushup_estimate(local, intervals):
     return bool(intervals)
 
 
+def _recover_offline_pushups(path, original):
+    from pushup_counter.count_pushups import count
+    from pushup_counter.votes import conclusion, eligible
+
+    model = os.getenv("PUSHUP_HEAVY_POSE_MODEL")
+    evidence = original["evidence"]
+    motion = evidence["motion"]
+    if not model or not eligible(motion) or motion["count"] <= 0:
+        return original
+    try:
+        pose = count(path, model)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        logging.warning("Heavy pose analysis unavailable: %s", type(exc).__name__)
+        return original
+
+    # Heavy replaces the pose vote. Both pose detectors measure the same anatomy.
+    combined = dict(evidence, pose=pose)
+    decision = conclusion(combined)
+    if decision["status"] != "counted" or decision["count"] <= 0:
+        return original
+    return {
+        **original,
+        **decision,
+        "evidence": combined,
+        "exercise": "pushup",
+        "pose_model_variant": "heavy",
+    }
+
+
 def best_effort_count(path, backend, cache):
     from pushup_counter import count_video
 
@@ -190,6 +219,8 @@ def best_effort_count(path, backend, cache):
     if not readings:
         if fallback.get("technical_errors"):
             return {"status": "error", "reason": "engine_dependency_or_provider_error"}
+        if backend == "offline" and fallback.get("method") == "insufficient_evidence":
+            return _recover_offline_pushups(path, fallback)
         return pushup_result(fallback)
 
     def number(reading):

@@ -221,6 +221,52 @@ class ReviewTest(unittest.TestCase):
                 ("estimated", selected, [42, a, b]),
             )
 
+    def test_heavy_pose_requires_an_independent_event_match(self):
+        motion = {"count": 3, "confidence": "medium", "end_times_s": [1, 2, 3]}
+        original = {
+            "status": "unresolved",
+            "method": "insufficient_evidence",
+            "evidence": {"pose": {}, "motion": motion},
+        }
+        expected = dict(motion, status="counted")
+        for pose, recovered in (
+            (expected, True),
+            (dict(expected, end_times_s=[2, 3, 4]), False),
+            (dict(expected, confidence="low"), False),
+        ):
+            with (
+                self.subTest(pose=pose),
+                patch.dict(os.environ, {"PUSHUP_HEAVY_POSE_MODEL": "heavy.task"}),
+                patch("pushup_counter.count_pushups.count", return_value=pose),
+            ):
+                result, _, samples = self.run_readings([original] * 3, "offline")
+                self.assertEqual(samples, 2)
+                if recovered:
+                    self.assertEqual(
+                        (result["status"], result["count"]), ("counted", 3)
+                    )
+                    self.assertEqual(result["pose_model_variant"], "heavy")
+                    self.assertEqual(
+                        result["quorum"]["confirmed_by"], ["pose", "motion"]
+                    )
+                else:
+                    self.assertEqual(result, original)
+
+    def test_heavy_pose_failure_preserves_abstention(self):
+        original = {
+            "status": "unresolved",
+            "method": "insufficient_evidence",
+            "evidence": {
+                "pose": {},
+                "motion": {"count": 1, "confidence": "high", "end_times_s": [1]},
+            },
+        }
+        with (
+            patch.dict(os.environ, {"PUSHUP_HEAVY_POSE_MODEL": "missing.task"}),
+            patch("pushup_counter.count_pushups.count", side_effect=OSError),
+        ):
+            self.assertEqual(self.run_readings([original] * 3, "offline")[0], original)
+
     def test_no_numeric_evidence_and_unrelated_activities(self):
         unknown = {"status": "unresolved"}
         self.assertEqual(self.run_readings([unknown] * 4)[0], unknown)

@@ -1,0 +1,2 @@
+- [x] 1.1 Implement the offline fallback with pinned weights and exercise its failure and agreement paths.
+- [x] 1.2 Compare local and public regression sets and run repository checks.
