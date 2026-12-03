@@ -113,7 +113,7 @@ class ReviewTest(unittest.TestCase):
             (dict(reviewed, exercise="pushup"), ["offline", "api"], 0),
         )
         result, backends, samples = self.run_readings([local] * 3, "offline")
-        self.assertEqual((backends, samples), (["offline"] * 3, 2))
+        self.assertEqual((backends, samples), (["offline"] * 2, 1))
         self.assertEqual(
             (result["status"], result["exercise"], result["estimate"]),
             ("estimated", "pushup", len(ends)),
@@ -202,9 +202,24 @@ class ReviewTest(unittest.TestCase):
                 [
                     call(path, backend="offline", cache_dir=cache),
                     call(cache / "sample-11.mkv", backend="offline", cache_dir=cache),
-                    call(cache / "sample-13.mkv", backend="offline", cache_dir=cache),
                 ],
             )
+
+    def test_matching_counted_alternate_preserves_original_estimate(self):
+        original = {"status": "estimated", "estimate": 4, "end_times_s": [1, 2, 3, 4]}
+        alternate = {"status": "counted", "count": 4}
+        result, backends, samples = self.run_readings([original, alternate], "offline")
+        self.assertEqual((backends, samples), (["offline", "offline"], 1))
+        self.assertEqual(result["sample_counts"], [4, 4])
+        self.assertEqual((result["status"], result["estimate"]), ("estimated", 4))
+        self.assertEqual(result["end_times_s"], original["end_times_s"])
+
+    def test_first_alternate_abstention_still_tries_last_pass(self):
+        original = {"status": "estimated", "estimate": 4}
+        result, _, samples = self.run_readings(
+            [original, {"status": "unresolved"}, original], "offline"
+        )
+        self.assertEqual((samples, result["sample_counts"]), (2, [4, 4]))
 
     def test_resampling_after_failed_review(self):
         initial = {"status": "estimated", "estimate": 42}

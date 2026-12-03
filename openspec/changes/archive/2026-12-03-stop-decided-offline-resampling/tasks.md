@@ -1,0 +1,2 @@
+- [x] 1.1 Implement early termination and regression checks.
+- [x] 1.2 Compare the offline handler on the locked public holdout and run repository checks.

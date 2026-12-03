@@ -149,6 +149,12 @@ def best_effort_count(path, backend, cache):
     readings = [local] if local["status"] == "estimated" else []
     if not readings and fallback["status"] == "estimated":
         readings.append(fallback)
+
+    def number(reading):
+        return (
+            reading["count"] if reading["status"] == "counted" else reading["estimate"]
+        )
+
     for fps in (11, 13):
         sample = path.with_name(f"sample-{fps}.mkv")
         try:
@@ -180,6 +186,9 @@ def best_effort_count(path, backend, cache):
             reading = count_video(sample, backend="offline", cache_dir=cache)
             if reading["status"] in {"counted", "estimated"}:
                 readings.append(reading)
+                # Two matching votes already determine the three-pass majority.
+                if len(readings) == 2 and number(readings[0]) == number(reading):
+                    break
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             logging.warning(
                 "Alternate sampling pass unavailable: %s", type(exc).__name__
@@ -191,11 +200,6 @@ def best_effort_count(path, backend, cache):
         if fallback.get("technical_errors"):
             return {"status": "error", "reason": "engine_dependency_or_provider_error"}
         return pushup_result(fallback)
-
-    def number(reading):
-        return (
-            reading["count"] if reading["status"] == "counted" else reading["estimate"]
-        )
 
     counts = [number(reading) for reading in readings]
     # Prefer the most frequent result. Break ties by distance to the other
