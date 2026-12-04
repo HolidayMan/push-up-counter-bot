@@ -2,6 +2,7 @@
 
 import logging
 import math
+import os
 import subprocess
 from dataclasses import dataclass, replace
 from statistics import median
@@ -174,7 +175,10 @@ def _merge_cycles(primary, secondary, fps):
     seen = list(primary)
     for candidate in secondary:
         closest = min(seen, key=lambda cycle: abs(cycle.bottom - candidate.bottom))
-        if abs(closest.bottom - candidate.bottom) <= fps * 0.6:
+        if abs(closest.bottom - candidate.bottom) <= fps * 0.6 or (
+            closest.start < candidate.bottom < closest.end
+            and candidate.start < closest.bottom < candidate.end
+        ):
             # One track may only find the return to standing after the next
             # repetition. Use the tighter observed interval when available.
             if candidate.end - candidate.start < closest.end - closest.start:
@@ -253,6 +257,61 @@ def _inset_pose_frames(path, model):
             )
             image = mp.Image(image_format=mp.ImageFormat.SRGB, data=padded)
             yield detector.detect(image).pose_landmarks
+
+
+def _matching_phases(cycles, events, fps):
+    return len(cycles) == len(events) and all(
+        abs(frame / fps - event[key]) <= 0.375
+        for cycle, event in zip(cycles, events)
+        for frame, key in (
+            (cycle.start, "start_s"),
+            (cycle.bottom, "bottom_s"),
+            (cycle.end, "end_s"),
+        )
+    )
+
+
+def _pose_motion_agreement(path, cycles, fps, heavy_model=None, gamma_lut=None):
+    """Require a complete articulated leg track and independent optical phases."""
+    from pushup_counter.count_pushups import _observe
+    from pushup_counter.motion import propose_motion
+
+    try:
+        motion = propose_motion(path)
+        events = motion.get("events", [])
+        reasons = set(motion.get("reasons", []))
+        if (
+            reasons - {"motion_concentrated_at_edge_or_small_region"}
+            or motion.get("counts_by_spatial_mask") != [len(cycles)] * 3
+            or motion.get("visibility_probe", {}).get("featureless_intervals_s")
+            or len(cycles) != len(events)
+        ):
+            return False
+
+        if not heavy_model:
+            return _matching_phases(cycles, events, fps)
+
+        # The crop estimate already uses pixels. Validate its entire timeline
+        # with both anatomical tracks before allowing it to become confirmed.
+        if motion.get("confidence") != "high" or not all(
+            c.start / fps < e["bottom_s"] < c.end / fps for c, e in zip(cycles, events)
+        ):
+            return False
+        legs = [
+            tuple(_leg_pose(poses[0], side) for side in (0, 1))
+            if poses
+            else (None, None)
+            for _, poses, _ in _observe(path, heavy_model, gamma_lut)
+        ]
+        left, right = _cycle_tracks(legs, fps)
+        return (
+            len(left) == len(right) == len(cycles)
+            and all(abs(a.bottom - b.bottom) <= fps * 0.25 for a, b in zip(left, right))
+            and any(_matching_phases(track, events, fps) for track in (left, right))
+        )
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        logging.warning("Squat motion cross-check unavailable: %s", type(exc).__name__)
+        return False
 
 
 def classify_squats(path):
@@ -348,16 +407,25 @@ def classify_squats(path):
             )
         else:
             cycles = _merge_cycles(cycles, _cycles(inset_legs, FPS), FPS)
-    confirmed = (
+    bilateral = (
         not motion_fallback
         and len(cycles) == len(tracks[0])
         and _bilateral_agreement(legs, tracks, FPS)
     )
+    heavy_model = os.getenv("SQUAT_HEAVY_POSE_MODEL") if motion_fallback else None
+    pose_motion = (
+        not bilateral
+        and len(cycles) >= 2
+        and (bool(heavy_model) or (not motion_fallback and cycles in tracks))
+        and _pose_motion_agreement(path, cycles, FPS, heavy_model, gamma_lut)
+    )
+    confirmed = bilateral or pose_motion
     return {
         "status": "counted" if confirmed else "estimated",
         "exercise": "squat",
         "motion_fallback": motion_fallback,
-        "bilateral_pose_agreement": confirmed,
+        "bilateral_pose_agreement": bilateral,
+        "pose_motion_agreement": pose_motion,
         "count": len(cycles) if confirmed else None,
         "estimate": None if confirmed else len(cycles),
         "bottom_times_s": [round(cycle.bottom / FPS, 3) for cycle in cycles],

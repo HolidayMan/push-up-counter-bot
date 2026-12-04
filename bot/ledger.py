@@ -838,7 +838,10 @@ def complete(db, job, result, chat):
             and type(confirmations) is int
             and confirmations >= 2
             or exercise == "squat"
-            and result.get("bilateral_pose_agreement") is True
+            and (
+                result.get("bilateral_pose_agreement") is True
+                or result.get("pose_motion_agreement") is True
+            )
         )
         and not result.get("technical_errors")
     )
@@ -853,6 +856,7 @@ def complete(db, job, result, chat):
             "classification_source",
             "motion_fallback",
             "bilateral_pose_agreement",
+            "pose_motion_agreement",
             "quorum",
             "reason",
             "sample_counts",

@@ -1,0 +1,3 @@
+- [x] 1.1 Implement phase verification and cycle deduplication.
+- [x] 1.2 Verify recognition and user-facing confidence with regression tests.
+- [x] 1.3 Compare the offline bot entry point on originals, crops and controls.
