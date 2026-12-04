@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -161,6 +162,51 @@ class ReviewTest(unittest.TestCase):
             self.run_readings([estimated, estimated]),
             (dict(estimated, exercise="pushup"), ["offline", "api"], 0),
         )
+
+    def test_engine_frame_review_uses_one_flex_response_for_one_cycle(self):
+        from pushup_counter.vision_judge import Sheet, judge_video
+
+        value = {
+            "verdict": "counted",
+            "confidence": "high",
+            "reason": "Measured return",
+            "exercise_variant": "standard",
+            "variant_confidence": "high",
+            "variant_evidence": "Visible supports",
+            "cycles": [{"top_before": 0, "bottom": 3, "top_after": 6}],
+        }
+        response = {
+            "status": "completed",
+            "service_tier": "flex",
+            "usage": {"input_tokens": 20, "output_tokens": 5},
+            "output": [
+                {
+                    "type": "message",
+                    "content": [{"type": "output_text", "text": json.dumps(value)}],
+                }
+            ],
+        }
+        with (
+            patch.dict(os.environ, {"PUSHUP_REVIEW_SERVICE_TIER": "flex"}),
+            patch(
+                "pushup_counter.vision_judge._sheets",
+                return_value=(s for s in [Sheet(0, 9, b"synthetic")]),
+            ),
+            patch(
+                "pushup_counter.review_tier._post",
+                return_value=(200, json.dumps(response).encode()),
+            ) as post,
+        ):
+            report = judge_video(
+                Path("synthetic"), model="gpt-6.1-terra", api_key="fixture"
+            )
+        self.assertEqual(
+            (report["status"], report["count"], report["end_times_s"]),
+            ("counted", 1, [1.0]),
+        )
+        self.assertEqual(report["usage"], response["usage"])
+        post.assert_called_once()
+        self.assertEqual(json.loads(post.call_args.args[0])["service_tier"], "flex")
 
     def test_paid_review_uses_configured_or_default_model(self):
         path = Path("video.mp4")

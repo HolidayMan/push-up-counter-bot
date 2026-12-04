@@ -1,2 +1,2 @@
-push-up-counter-engine @ git+https://github.com/HolidayMan/push-up-counter-engine.git@5bae9cf04a28c65d5989ef3bffbbf8c13f18a0fc
+push-up-counter-engine[service-tier] @ git+https://github.com/HolidayMan/push-up-counter-engine.git@101183df9a1bca457d0afac5025ff5e64698581a
 psycopg[binary]>=3.2,<4
