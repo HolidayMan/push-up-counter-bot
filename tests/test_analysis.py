@@ -316,6 +316,24 @@ class SquatCyclesTest(unittest.TestCase):
                     expected,
                 )
 
+    def test_missing_heavy_model_cannot_confirm_a_crop(self):
+        from bot.squats import SquatCycle, _pose_motion_agreement
+
+        cycles = [SquatCycle(0, 4, 8), SquatCycle(10, 14, 18)]
+        motion = {
+            "counts_by_spatial_mask": [2, 2, 2],
+            "confidence": "high",
+            "events": [{"bottom_s": 0.5}, {"bottom_s": 1.75}],
+        }
+        with (
+            patch("pushup_counter.motion.propose_motion", return_value=motion),
+            patch("pushup_counter.count_pushups._observe", side_effect=OSError),
+            self.assertLogs(level="WARNING"),
+        ):
+            self.assertFalse(
+                _pose_motion_agreement(Path("clip"), cycles, 8, "missing.task")
+            )
+
     def test_accepts_occluded_far_leg_when_near_leg_is_visible(self):
         poses = [(leg, None) for leg in self.cycle]
         self.assertEqual(squat_events(poses, 8), [0.5])
