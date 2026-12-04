@@ -18,6 +18,7 @@ from urllib.parse import parse_qsl
 
 from psycopg import sql
 
+from .corrections import correct_set, pending_reviews
 from .ledger import (
     GOAL_TABLES,
     RestQuotaError,
@@ -27,6 +28,7 @@ from .ledger import (
     delete_own_set,
     progress,
     quiet_mode_enabled,
+    recognition_detail,
     reconcile_completed_rest,
     reschedule_rest,
     rest_state,
@@ -205,7 +207,7 @@ def _history(db, group, uid, start, end, cursor):
         if any(value >= 2**63 for value in before):
             raise RequestError(400, "invalid_history_cursor")
     rows = db.execute(
-        """SELECT s.mid,s.sent,s.day,s.topic,s.status,s.reps,s.estimate,
+        """SELECT s.mid,s.sent,s.day,s.topic,s.status,s.reps,s.estimate,s.detail,
                   c.reps AS squat_reps,c.estimated AS squat_estimated
            FROM sets s LEFT JOIN squat_credits c ON s.mid=c.mid AND s.status='unresolved'
            WHERE s.uid=%s AND s.day BETWEEN %s AND %s AND (s.sent,s.mid)<(%s,%s)
@@ -234,6 +236,7 @@ def _history(db, group, uid, start, end, cursor):
                 "exercise": exercise,
                 "reps": reps,
                 "estimated": estimated,
+                "manual": "corrected_by" in recognition_detail(row["detail"]),
                 "status": status,
                 "video_url": message_link(group, row["mid"], row["topic"]),
             }
@@ -651,6 +654,7 @@ def dashboard(db, group, user, today, query):
     if viewer_streak.pop("today_goal")["streak"] is None:
         viewer_streak = None
     return {
+        "review_sets": pending_reviews(db, uid) if uid == viewer["id"] else [],
         "viewer_streak": viewer_streak,
         "day": day,
         "user": viewer,
@@ -694,12 +698,7 @@ ADMIN_REASONS = {
 
 
 def _admin_submission(row, group):
-    try:
-        detail = json.loads(row["detail"] or "{}")
-    except (ValueError, RecursionError):
-        detail = {}
-    if not isinstance(detail, dict):
-        detail = {}
+    detail = recognition_detail(row["detail"])
     quorum = detail.get("quorum")
     votes = quorum.get("votes") if isinstance(quorum, dict) else None
     if not isinstance(votes, dict):
@@ -708,7 +707,8 @@ def _admin_submission(row, group):
     if isinstance(reason, str) and reason.startswith("unreadable_video:"):
         reason = "unreadable_video"
     exercise = row["exercise"] or detail.get("exercise")
-    confidence = detail.get("count_confidence")
+    manual = "corrected_by" in detail
+    confidence = None if manual else detail.get("count_confidence")
     return {
         "id": row["mid"],
         "person": row["name"],
@@ -720,6 +720,7 @@ def _admin_submission(row, group):
         "reason": reason
         if isinstance(reason, str) and reason in ADMIN_REASONS
         else None,
+        "manual": manual,
         "count_confidence": confidence if confidence in ("high", "limited") else None,
         "votes": {
             name: count
@@ -1007,6 +1008,7 @@ class MiniAppHandler(BaseHTTPRequestHandler):
             return
         dashboard_request = self.command == "GET" and path == "/api/dashboard"
         admin_request = self.command == "GET" and path == "/api/admin"
+        review_request = self.command == "POST" and path == "/api/review"
         quiet_mode_request = self.command == "POST" and path == QUIET_MODE_PATH
         mutation = MUTATIONS.get(path) if self.command == "POST" else None
         delete_request = (
@@ -1019,6 +1021,7 @@ class MiniAppHandler(BaseHTTPRequestHandler):
             dashboard_request
             or admin_request
             or quiet_mode_request
+            or review_request
             or mutation
             or video_request
             or delete_request
@@ -1060,6 +1063,31 @@ class MiniAppHandler(BaseHTTPRequestHandler):
             with closing(self.server.connect_db()) as db, db.transaction():
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 result = dashboard(db, self.server.group, user, today, _query(query))
+        elif review_request:
+            payload = self._body()
+            if (
+                query
+                or not isinstance(payload, dict)
+                or payload.keys() != {"id", "reps", "exercise"}
+                or not _user_id(payload["id"])
+            ):
+                raise RequestError(400, "invalid_review")
+            with closing(self.server.connect_db()) as db:
+                outcome = correct_set(
+                    db,
+                    self.server.group,
+                    user["id"],
+                    mid=payload["id"],
+                    reps=payload["reps"],
+                    exercise=payload["exercise"],
+                )
+            if outcome == "invalid":
+                raise RequestError(400, "invalid_review")
+            if outcome == "unavailable":
+                raise RequestError(404, "set_not_found")
+            if outcome != "saved":
+                raise RequestError(409, "already_reviewed")
+            result = {"saved": True}
         elif delete_request:
             if query or self._body() != {}:
                 raise RequestError(400, "invalid_set_delete")
@@ -1123,7 +1151,7 @@ class MiniAppHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         path, _, _ = self.path.partition("?")
         if (
-            path == QUIET_MODE_PATH
+            path in (QUIET_MODE_PATH, "/api/review")
             or path in MUTATIONS
             or DELETE_SET_PATH.fullmatch(path)
         ):

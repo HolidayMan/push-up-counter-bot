@@ -84,6 +84,7 @@ class PagesFrontendTest(unittest.TestCase):
             ("/api/admin", "GET"),
             ("/api/admin/quiet-mode", "POST"),
             ("/api/goals", "POST"),
+            ("/api/review", "POST"),
             ("/api/sets/42/delete", "POST"),
             ("/api/video/42", "GET"),
         ):
@@ -584,6 +585,7 @@ class DashboardTest(unittest.TestCase):
                     "exercise": "squat",
                     "reps": 13,
                     "estimated": True,
+                    "manual": False,
                     "status": "estimated",
                     "video_url": "https://t.me/c/1234567890/7/3",
                 }
@@ -962,6 +964,160 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(
             self.db.execute("SELECT uid FROM rest_days").fetchall(), [{"uid": 1}]
         )
+
+    def test_review_api_is_private_idempotent_and_refreshes_historical_progress(self):
+        self.db.execute("INSERT INTO goals VALUES(1,'2026-03-30',40)")
+        for mid, uid, status in (
+            (70, 1, "unresolved"),
+            (72, 2, "unresolved"),
+            (73, 1, "duplicate"),
+            (74, 1, "queued"),
+        ):
+            self.db.execute(
+                """INSERT INTO sets(mid,uid,day,file_id,sent,received_at,submitted_by,origin_kind,status)
+                VALUES(%s,%s,'2026-03-30',%s,1774886400,1774886400,%s,'direct',%s)""",
+                (mid, uid, "private-" + str(mid), uid, status),
+            )
+        self.record(75, 1, "2026-03-31", "squat", 8)
+        api = FakeTelegram()
+        server = start_web(
+            api,
+            GROUP,
+            ZoneInfo("UTC"),
+            port=0,
+            host="127.0.0.1",
+            connect_db=lambda: connect(self.dsn),
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        self.addCleanup(conn.close)
+
+        def request(method, path, status, body=None, token=None):
+            conn.request(
+                method,
+                path,
+                None if body is None else json.dumps(body),
+                {
+                    "Authorization": "tma "
+                    + (token if token is not None else init_data()),
+                    "Content-Type": "application/json",
+                },
+            )
+            response = conn.getresponse()
+            data = json.load(response)
+            self.assertEqual(response.status, status, data)
+            return data
+
+        home = "/api/dashboard?period=day&date=2026-03-30"
+        board = request("GET", home, 200)
+        self.assertEqual(
+            board["review_sets"], [{"id": 70, "day": "2026-03-30", "sent": 1774886400}]
+        )
+        self.assertEqual(request("GET", home + "&member=2", 200)["review_sets"], [])
+        payload = {"id": 70, "exercise": "pushup", "reps": 40}
+        request("POST", "/api/review", 401, payload, token="bad")
+        api.response = {"status": "left", "user": {"id": 1}}
+        request("POST", "/api/review", 403, payload)
+        api.response = {"status": "member", "user": {"id": 1}}
+        for wrong in (
+            {"uid": 2},
+            {"reps": True},
+            {"reps": 1.5},
+            {"reps": -1},
+            {"reps": 1000000},
+            {"exercise": ""},
+        ):
+            request("POST", "/api/review", 400, payload | wrong)
+        for mid in (72, 73, 74, 1000):
+            request("POST", "/api/review", 404, payload | {"id": mid})
+        request("POST", "/api/review", 409, payload | {"id": 75})
+        request("POST", "/api/review", 200, payload)
+        request("POST", "/api/review", 200, payload)
+        request("POST", "/api/review", 409, payload | {"exercise": "squat"})
+        updated = request("GET", home, 200)
+        self.assertEqual(updated["review_sets"], [])
+        self.assertEqual(updated["exercises"]["pushup"]["period_done"], 40)
+        self.assertEqual(updated["goal_days"][-1]["streak"], 1)
+        self.assertTrue(
+            next(item for item in updated["history"] if item["id"] == 70)["manual"]
+        )
+        detail = json.loads(
+            self.db.execute("SELECT detail FROM sets WHERE mid=70").fetchone()["detail"]
+        )
+        self.assertEqual(len(detail["manual_changes"]), 1)
+        self.assertEqual(detail["manual_changes"][0]["source"], "mini_app")
+
+    def test_review_excludes_superseded_errors_and_preserves_legacy_evidence(self):
+        from bot.corrections import correct_set, pending_reviews
+
+        for mid, media, status in (
+            (1, "retry", "error"),
+            (2, "retry", "counted"),
+            (3, "failed", "error"),
+        ):
+            self.db.execute(
+                """INSERT INTO sets(mid,uid,day,file_id,sent,received_at,submitted_by,origin_kind,
+                status,reps,file_unique_id,detail) VALUES (%s,1,'2026-03-30',%s,1,1,1,'direct',%s,%s,%s,'legacy text')""",
+                (mid, media, status, 12 if status == "counted" else None, media),
+            )
+        self.assertEqual([r["id"] for r in pending_reviews(self.db, 1)], [3])
+        self.assertEqual(
+            correct_set(self.db, GROUP, 1, mid=1, reps=20, exercise="squat"),
+            "unavailable",
+        )
+        self.assertEqual(
+            correct_set(self.db, GROUP, 1, mid=3, reps=20, exercise="squat"), "saved"
+        )
+        detail = json.loads(
+            self.db.execute("SELECT detail FROM sets WHERE mid=3").fetchone()["detail"]
+        )
+        self.assertEqual(detail["legacy_detail"], "legacy text")
+        self.assertEqual(detail["manual_changes"][0]["previous_status"], "error")
+        self.assertEqual(
+            len(self.db.execute("SELECT 1 FROM credited_sets").fetchall()), 2
+        )
+
+    def test_racing_web_review_and_telegram_choice_create_one_credit(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        from bot.corrections import correct_set
+
+        self.db.execute("""INSERT INTO sets(mid,uid,day,file_id,sent,received_at,submitted_by,origin_kind,status,status_message_id)
+            VALUES(80,1,'2026-03-30','race',1,1,1,'direct','unresolved',900)""")
+        self.assertEqual(
+            correct_set(self.db, GROUP, 1, status_id=900, reply_id=901, reps=40),
+            "choose",
+        )
+        barrier = Barrier(2)
+
+        def run(kwargs):
+            with connect(self.dsn) as db:
+                barrier.wait(timeout=5)
+                return correct_set(db, GROUP, 1, **kwargs)
+
+        with ThreadPoolExecutor(2) as pool:
+            results = list(
+                pool.map(
+                    run,
+                    (
+                        {"status_id": 900, "choice_id": 901, "exercise": "squat"},
+                        {"mid": 80, "exercise": "pushup", "reps": 30},
+                    ),
+                )
+            )
+        self.assertCountEqual(results, ["saved", "stale"])
+        credit = self.db.execute("SELECT exercise,reps FROM credited_sets").fetchall()
+        self.assertIn(
+            credit,
+            ([{"exercise": "squat", "reps": 40}], [{"exercise": "pushup", "reps": 30}]),
+        )
+        detail = json.loads(
+            self.db.execute("SELECT detail FROM sets WHERE mid=80").fetchone()["detail"]
+        )
+        self.assertEqual(len(detail["manual_changes"]), 1)
+        self.assertNotIn("manual_choice", detail)
 
     def test_delete_only_own_set_and_reports_telegram_removal(self):
         self.record(71, 1, "2026-03-30", "pushup", 12)

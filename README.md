@@ -22,7 +22,9 @@ A Telegram group bot that counts push-ups and squats in video notes and regular 
 
 Use `/goal squat 100` to change only the squat target. Use `/daily squat` or `/top squat` for squat rankings. The exercise buttons switch tables.
 
-Reply to an approximate count with the correct whole number (including zero). The athlete or a Telegram group administrator can replace the count for the original exercise and day. The bot edits its result message.
+Reply directly to the bot’s result with 0–999999 repetitions. Only the attributed athlete can revise the count, including on forwarded videos. A known exercise keeps its original date and type. On an uncredited video, reply with a number and tap **Отжимания** or **Приседания** on the edited result, or include the exercise in the reply (for example, `40 отжиманий`). The bot replaces the amount and labels the result as entered by the athlete. A reaction alone has no text result to reply to.
+
+The Mini App home shows **Подходы на проверку** when the viewer has uncredited videos, including older submissions without a linked bot reply. Enter the count and exercise to resolve the original set. Open items appear newest first, regardless of the selected statistics period.
 
 ## Telegram Mini App
 

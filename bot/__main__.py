@@ -57,6 +57,11 @@ def deliver(api, db):
                     chat_id=payload["chat_id"],
                     message_id=status_id,
                     text=payload["text"],
+                    **(
+                        {"reply_markup": payload["reply_markup"]}
+                        if "reply_markup" in payload
+                        else {}
+                    ),
                 )
             elif row["react"]:
                 api.call(
@@ -66,6 +71,8 @@ def deliver(api, db):
                     reaction=[{"type": "emoji", "emoji": "👍"}],
                 )
             else:
+                if payload.get("reply_markup") == {"inline_keyboard": []}:
+                    del payload["reply_markup"]
                 sent = api.call("sendMessage", **payload)
                 if row["status_for"] is not None:
                     status_id = sent["message_id"]
@@ -102,15 +109,6 @@ def deliver(api, db):
 
 
 def serve(api, db, group, zone, backend):
-    def is_admin(chat, uid):
-        try:
-            member = api.call("getChatMember", chat_id=chat, user_id=uid)
-        except TelegramError as exc:
-            if exc.status in (400, 403):
-                return False
-            raise
-        return member["status"] in {"creator", "administrator"}
-
     me = api.call("getMe")
     identity = f"{me['id']}/{group}/{zone.key}"
     if meta(db, "identity", identity) != identity:
@@ -249,7 +247,6 @@ def serve(api, db, group, zone, backend):
                         db,
                         update,
                         group=group,
-                        is_admin=is_admin,
                         zone=zone,
                         username=username,
                         miniapp_url=miniapp_url,

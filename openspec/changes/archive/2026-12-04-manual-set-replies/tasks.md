@@ -1,0 +1,3 @@
+- [x] 1.1 Implement owner-only corrections, inline buttons, the Mini App review card and manual provenance.
+- [x] 1.2 Exercise Telegram updates, historical totals, authorization, duplicate delivery and competing corrections against disposable PostgreSQL.
+- [x] 1.3 Update user instructions and run the project checks.

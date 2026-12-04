@@ -670,7 +670,7 @@ def post(
     react=False,
 ):
     data = {"chat_id": chat, "text": text}
-    if buttons:
+    if buttons is not None:
         data["reply_markup"] = {"inline_keyboard": buttons}
     if reply:
         data["reply_parameters"] = {
@@ -681,7 +681,7 @@ def post(
         data["message_thread_id"] = topic
     db.execute(
         """INSERT INTO outbox(payload,status_for,react) VALUES (%s,%s,%s)
-           ON CONFLICT(status_for) DO UPDATE SET payload=excluded.payload, react=excluded.react, failed=0""",
+           ON CONFLICT(status_for) DO UPDATE SET id=excluded.id,payload=excluded.payload, react=excluded.react, ready=0,failed=0""",
         (json.dumps(data), reply if track_status else None, react),
     )
 
@@ -722,52 +722,12 @@ def delete_own_set(db, chat_id, user_id, set_id):
         return True
 
 
-def correct_estimate(db, chat, status_id, uid, reps, is_admin, reply, topic):
-    """Replace the original exercise credit inside the update transaction."""
-    row = db.execute(
-        """SELECT s.*, c.estimated AS squat_estimated, p.name
-           FROM sets s JOIN people p USING(uid) LEFT JOIN squat_credits c USING(mid)
-           WHERE s.status_message_id=%s FOR UPDATE OF s""",
-        (status_id,),
-    ).fetchone()
-    if not row:
-        return
-    detail = json.loads(row["detail"] or "{}")
-    squat = row["squat_estimated"] is not None
-    if row["status"] != ("unresolved" if squat else "counted"):
-        return
-    if not (
-        row["squat_estimated"]
-        or row["estimate"] is not None
-        or "corrected_by" in detail
-    ):
-        return
-    if uid != row["uid"] and not (is_admin and is_admin(chat, uid)):
-        post(
-            db,
-            chat,
-            "Исправить количество может автор подхода или администратор группы.",
-            reply=reply,
-            topic=topic,
-        )
-        return
-    detail["corrected_by"] = uid
-    db.execute("SELECT uid FROM people WHERE uid=%s FOR NO KEY UPDATE", (row["uid"],))
-    if squat:
-        db.execute(
-            "UPDATE squat_credits SET reps=%s,estimated=false WHERE mid=%s",
-            (reps, row["mid"]),
-        )
-    db.execute(
-        """UPDATE sets SET reps=%s, estimate=NULL, detail=%s WHERE mid=%s""",
-        (None if squat else reps, json.dumps(detail), row["mid"]),
-    )
-    reconcile_completed_rest(db, row["uid"], row["day"])
-    label = "приседаний" if squat else "отжиманий"
-    text = f"Засчитано {label}: {reps}. Исправлено."
-    if row["origin_kind"] == "forward":
-        text += f" Участник: {row['name']}."
-    post(db, chat, text, reply=row["mid"], topic=row["topic"], track_status=True)
+def recognition_detail(raw):
+    try:
+        value = json.loads(raw or "{}")
+    except (ValueError, RecursionError):
+        return {"legacy_detail": raw}
+    return value if isinstance(value, dict) else {"legacy_detail": value}
 
 
 def _unresolved_reason(result):
@@ -908,7 +868,7 @@ def complete(db, job, result, chat):
                         " Количество приблизительное. Чтобы исправить, ответьте числом."
                     )
             elif status == "unresolved":
-                label = f"Подход не засчитан: {_unresolved_reason(result)}."
+                label = f"Подход не засчитан: {_unresolved_reason(result)}. Для ручной записи ответьте числом."
             elif status == "duplicate":
                 label = "Этот ролик уже принят. Повторного начисления нет."
             else:
