@@ -15,6 +15,13 @@ class ReviewTest(unittest.TestCase):
             patch("bot.analysis.classify_squats", return_value=None)
         )
 
+    def test_stepping_stance_abstains_before_resampling(self):
+        result = {"status": "unresolved", "reason": "stepping_stance"}
+        self.classify.return_value = result
+        with patch("pushup_counter.count_video") as count:
+            self.assertEqual(best_effort_count(Path("clip"), "offline", None), result)
+            count.assert_not_called()
+
     def test_squat_uses_local_pose_estimate_without_pushup_engine(self):
         result = {
             "status": "estimated",
@@ -251,6 +258,29 @@ class SquatCyclesTest(unittest.TestCase):
                 self.assertEqual(
                     _bilateral_agreement(poses, _cycle_tracks(poses, 8), 8), expected
                 )
+
+    def test_heavy_gate_requires_both_legs_for_a_majority_of_matching_bottoms(self):
+        from bot.squats import SquatCycle, _bilateral_majority
+
+        cycles = [SquatCycle(i, i + 4, i + 8) for i in (0, 10, 20, 30)]
+        self.assertTrue(_bilateral_majority(cycles, (cycles, cycles[:3]), 8))
+        self.assertFalse(_bilateral_majority(cycles, (cycles, cycles[:2]), 8))
+        later = [SquatCycle(c.start + 5, c.bottom + 5, c.end + 5) for c in cycles]
+        self.assertFalse(_bilateral_majority(cycles, (cycles, later), 8))
+
+    def test_split_stance_needs_repeated_visible_foot_separation(self):
+        from bot.squats import SquatCycle, _closes_split_stance
+
+        cycle = SquatCycle(0, 3, 6)
+        wide = replace(self.bottom, foot=(0.76, 0.90))
+        top = (self.top, self.top)
+        split = (self.bottom, wide)
+        self.assertTrue(
+            _closes_split_stance([top] * 2 + [split] * 3 + [top] * 4, cycle)
+        )
+        self.assertFalse(_closes_split_stance([top] * 3 + [split] + [top] * 5, cycle))
+        self.assertFalse(_closes_split_stance([split] * 9, cycle))
+        self.assertFalse(_closes_split_stance([(None, wide)] * 9, cycle))
 
     def test_shifted_bottom_in_same_descent_is_one_squat(self):
         from bot.squats import SquatCycle, _merge_cycles

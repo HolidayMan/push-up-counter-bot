@@ -259,6 +259,40 @@ def _inset_pose_frames(path, model):
             yield detector.detect(image).pose_landmarks
 
 
+def _bilateral_majority(cycles, tracks, fps):
+    """Reserve the heavy pass for completing an already corroborated sequence."""
+    supported = sum(
+        all(
+            any(
+                cycle.start < seen.bottom < cycle.end
+                and abs(seen.bottom - cycle.bottom) <= fps * 0.25
+                for seen in track
+            )
+            for track in tracks
+        )
+        for cycle in cycles
+    )
+    return supported * 2 > len(cycles)
+
+
+def _closes_split_stance(legs, cycle):
+    # Relative ankle spacing is insensitive to camera translation and left/right
+    # swaps. Require repeated visible samples at both phases.
+    bottom = [
+        pair for pair in legs[max(0, cycle.bottom - 1) : cycle.bottom + 2] if all(pair)
+    ]
+    upright = [pair for pair in legs[cycle.end : cycle.end + 3] if all(pair)]
+    if min(len(bottom), len(upright)) < 2:
+        return False
+
+    def spacing(pairs):
+        return median(math.dist(left.foot, right.foot) for left, right in pairs)
+
+    length = median(max(left.leg_length, right.leg_length) for left, right in upright)
+    # Both feet can move within the existing stable-foot tolerance.
+    return spacing(bottom) - spacing(upright) > 2 * 0.22 * length
+
+
 def _matching_phases(cycles, events, fps):
     return len(cycles) == len(events) and all(
         abs(frame / fps - event[key]) <= 0.375
@@ -412,7 +446,18 @@ def classify_squats(path):
         and len(cycles) == len(tracks[0])
         and _bilateral_agreement(legs, tracks, FPS)
     )
-    heavy_model = os.getenv("SQUAT_HEAVY_POSE_MODEL") if motion_fallback else None
+    if (
+        not bilateral
+        and len(cycles) >= 2
+        and all(_closes_split_stance(legs, cycle) for cycle in cycles)
+    ):
+        return {"status": "unresolved", "reason": "stepping_stance"}
+
+    heavy_model = (
+        os.getenv("SQUAT_HEAVY_POSE_MODEL")
+        if motion_fallback and _bilateral_majority(cycles, tracks, FPS)
+        else None
+    )
     pose_motion = (
         not bilateral
         and len(cycles) >= 2
