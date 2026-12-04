@@ -44,7 +44,6 @@ class BotTest(unittest.TestCase):
         origin=None,
         stable_id=None,
         reply_to=None,
-        is_admin=None,
         miniapp_url="",
         has_main_web_app=False,
         topic=None,
@@ -77,7 +76,6 @@ class BotTest(unittest.TestCase):
             group=-42,
             zone=ZONE,
             username="testbot",
-            is_admin=is_admin,
             miniapp_url=miniapp_url,
             has_main_web_app=has_main_web_app,
         )
@@ -107,15 +105,18 @@ class BotTest(unittest.TestCase):
             status_id = mid + 1000
             api.call.return_value = {"message_id": status_id}
             deliver(api, self.db)
-            self.send(text="28", uid=12, reply_to=status_id, is_admin=lambda *_: False)
+            self.send(
+                text="28",
+                uid=12,
+                reply_to=status_id,
+            )
             self.send(text="31", reply_to=mid)
             self.assertEqual(progress(self.db, 11, day, exercise)["today"], 26)
             self.send(
                 "2026-03-29",
                 text="27",
-                uid=12,
+                uid=11,
                 reply_to=status_id,
-                is_admin=lambda *_: True,
             )
             self.assertEqual(progress(self.db, 11, day, exercise)["today"], 27)
             self.assertEqual(progress(self.db, 12, day, exercise)["total"], 0)
@@ -125,6 +126,143 @@ class BotTest(unittest.TestCase):
             self.send(text="0", reply_to=status_id)
             self.assertEqual(progress(self.db, 11, day, exercise)["total"], 0)
             deliver(api, self.db)
+
+    def test_forwarded_refusal_choice_is_owner_bound_and_edits_one_result(self):
+        mid = self.send(
+            video=True,
+            topic=7,
+            uid=12,
+            origin={
+                "type": "user",
+                "date": int(datetime(2026, 3, 20, 12, tzinfo=ZONE).timestamp()),
+                "sender_user": {"id": 11, "first_name": "Athlete"},
+            },
+        )
+        job = self.db.execute("SELECT * FROM sets WHERE mid=%s", (mid,)).fetchone()
+        complete(
+            self.db,
+            job,
+            {"status": "unresolved", "method": "incomplete_visibility"},
+            -42,
+        )
+        api = Mock()
+        api.call.return_value = {"message_id": 902}
+        deliver(api, self.db)
+        self.send(text="40", uid=12, reply_to=902)
+        self.send(text="40", group=False, reply_to=902)
+        self.send(text="40")
+        for value in ("-1", "40.0", "1000000", "１２", "4O", "40 раз"):
+            self.send(text=value, reply_to=902)
+        self.send(text="40", reply_to=9999)
+        self.assertFalse(self.db.execute("SELECT 1 FROM outbox").fetchone())
+        first = self.send(text="39", reply_to=902)
+        latest = self.send(text="40", reply_to=902)
+        deliver(api, self.db)
+        self.assertEqual(api.call.call_args.args, ("editMessageText",))
+        edit = api.call.call_args.kwargs
+        self.assertEqual(edit["message_id"], 902)
+        buttons = edit["reply_markup"]["inline_keyboard"][0]
+        self.assertEqual([b["text"] for b in buttons], ["Отжимания", "Приседания"])
+
+        def choose(uid, data, query, status_id=902):
+            update = {
+                "update_id": 1000,
+                "callback_query": {
+                    "id": query,
+                    "from": {"id": uid},
+                    "data": data,
+                    "message": {
+                        "message_id": status_id,
+                        "chat": {"id": -42, "type": "supergroup"},
+                    },
+                },
+            }
+            return handle(self.db, update, group=-42, zone=ZONE, username="testbot")
+
+        choose(12, buttons[1]["callback_data"], "stranger")
+        choose(11, f"manual:{first}:squat", "stale")
+        choose(11, buttons[1]["callback_data"], "wrong-message", 903)
+        self.assertFalse(self.db.execute("SELECT 1 FROM credited_sets").fetchone())
+        choose(11, buttons[1]["callback_data"], "owner")
+        choose(11, buttons[1]["callback_data"], "owner")
+        choose(11, buttons[0]["callback_data"], "second-click")
+        deliver(api, self.db)
+        self.assertEqual(
+            api.call.call_args.kwargs["reply_markup"], {"inline_keyboard": []}
+        )
+        self.assertEqual(api.call.call_args.kwargs["message_id"], 902)
+        self.assertEqual(
+            self.db.execute("SELECT * FROM credited_sets").fetchall(),
+            [{"uid": 11, "day": "2026-03-20", "exercise": "squat", "reps": 40}],
+        )
+        detail = json.loads(
+            self.db.execute("SELECT detail FROM sets WHERE mid=%s", (mid,)).fetchone()[
+                "detail"
+            ]
+        )
+        self.assertEqual(detail["method"], "incomplete_visibility")
+        self.assertEqual(
+            [
+                (x["reply_id"], x["by"], x["previous"], x["new"])
+                for x in detail["manual_changes"]
+            ],
+            [(latest, 11, None, 40)],
+        )
+        self.assertNotIn("count_confidence", detail)
+        self.assertNotIn("manual_choice", detail)
+
+    def test_owner_can_revise_confirmed_set_including_zero_and_repeat_delivery(self):
+        from bot.ledger import set_quiet_mode
+
+        set_quiet_mode(self.db, False)
+        mid = self.send("2026-03-20", video=True)
+        job = self.db.execute("SELECT * FROM sets WHERE mid=%s", (mid,)).fetchone()
+        complete(
+            self.db,
+            job,
+            {"status": "counted", "count": 32, "quorum": {"confirmations": 2}},
+            -42,
+        )
+        api = Mock()
+        api.call.return_value = {"message_id": 910}
+        deliver(api, self.db)
+        self.send(text="40", reply_to=910)
+
+        # An edit was sent before a network error. A newer correction arrives before acknowledgement.
+        def retry_with_new_count(method, **payload):
+            self.assertEqual(method, "editMessageText")
+            self.send(text="0", reply_to=910)
+            raise TelegramError(400, description="Bad Request: message is not modified")
+
+        api.call.side_effect = retry_with_new_count
+        deliver(api, self.db)
+        api.call.side_effect = None
+        deliver(api, self.db)
+        self.assertIn("0", api.call.call_args.kwargs["text"])
+        self.send(text="0", reply_to=910)
+        row = self.db.execute("SELECT * FROM sets WHERE mid=%s", (mid,)).fetchone()
+        detail = json.loads(row["detail"])
+        changes = detail["manual_changes"]
+        self.assertEqual(changes[0]["previous_confidence"], "high")
+        self.assertNotIn("count_confidence", detail)
+        self.assertEqual(
+            [(x["previous"], x["new"]) for x in changes], [(32, 40), (40, 0)]
+        )
+        self.assertEqual((row["reps"], row["day"]), (0, "2026-03-20"))
+
+    def test_explicit_exercise_resolves_only_the_linked_refusal(self):
+        mid = self.send(video=True)
+        job = self.db.execute("SELECT * FROM sets WHERE mid=%s", (mid,)).fetchone()
+        complete(self.db, job, {"status": "unresolved"}, -42)
+        api = Mock()
+        api.call.return_value = {"message_id": 911}
+        deliver(api, self.db)
+        self.send(text="40 отжиманий", reply_to=911)
+        self.send(text="60 приседаний", reply_to=911)
+        self.assertEqual(
+            self.db.execute("SELECT exercise,reps FROM credited_sets").fetchall(),
+            [{"exercise": "pushup", "reps": 40}],
+        )
 
     def test_miniapp_launches_from_group_and_private_chat(self):
         url = "https://example.test"
@@ -643,7 +781,15 @@ class BotTest(unittest.TestCase):
                 payload = self.db.execute(
                     "SELECT payload FROM outbox WHERE status_for=%s", (mid,)
                 ).fetchone()["payload"]
-                self.assertEqual(json.loads(payload)["text"], expected)
+                self.assertEqual(
+                    json.loads(payload)["text"],
+                    expected
+                    + (
+                        " Для ручной записи ответьте числом."
+                        if result["status"] == "unresolved"
+                        else ""
+                    ),
+                )
         for exercise in ("pushup", "squat"):
             self.assertEqual(progress(self.db, 11, "2026-03-28", exercise)["total"], 0)
 

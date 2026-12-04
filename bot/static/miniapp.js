@@ -94,6 +94,11 @@ async function api(path, options = {}) {
     throw new Error("Не удалось подключиться. Попробуйте ещё раз.");
   }
   if (!response.ok) {
+    if (path === "/api/review" && [404, 409].includes(response.status)) {
+      const error = new Error("Подход уже изменён. Список обновлён.");
+      error.refreshReview = true;
+      throw error;
+    }
     if (response.status === 409 && ["/api/rest", "/api/training"].includes(path)) {
       const error = await response.json().catch(() => ({}));
       const messages = {
@@ -219,6 +224,20 @@ const goalLabels = {
 function dailyStatus(entry) {
   return entry.status === "complete" && entry.done < entry.target ? "★ Засчитана тренировка" : goalLabels[entry.status];
 }
+function reviewCard(data) {
+  if (!data.review_sets?.length) return "";
+  const options = data.review_sets.map(set =>
+    `<option value="${set.id}">${formatDate(set.day, true)} · ${setTime(set, data)}</option>`).join("");
+  return `<details class="panel"><summary><strong>Подходы на проверку (${data.review_sets.length})</strong></summary>
+    <form class="review-set" data-settings="review">
+      <label class="review-date">Подход<select name="setId">${options}</select></label>
+      <label>Упражнение<select name="exercise" required>
+        <option value="">Выберите</option><option value="pushup">Отжимания</option><option value="squat">Приседания</option>
+      </select></label>
+      <label>Повторы<input name="reps" type="text" inputmode="numeric" pattern="[0-9]{1,6}" maxlength="6" required></label>
+      <button class="action" type="submit">Засчитать</button><small role="status"></small>
+    </form></details>`;
+}
 function dashboard(data) {
   const restDay = state.periods.stats === "day" && data.period_rest_days?.length > 0;
   const attendedDay = state.periods.stats === "day" && data.period_training_attendance?.length > 0;
@@ -267,6 +286,7 @@ function dashboard(data) {
         `<div class="hero-progress"><small>Выполнено ${Math.round(100 * fulfilled / target)}% цели</small>
           <small>Осталось <b>${remaining}</b> повт.</small></div>` : ""}
       ${restSummary(data)}${trainingSummary(data)}</section>
+    ${reviewCard(data)}
     ${attendanceForm(data)}
     ${debtCard(data)}
     ${cards ? `<h2>Упражнения</h2><div class="grid">${cards}</div>` :
@@ -276,6 +296,7 @@ function dashboard(data) {
 }
 
 function setLabel(set) {
+  if (set.manual) return "Записан вручную";
   if (set.reps != null) return set.estimated ? "Оценка" : "Подтверждён";
   return {
     queued: "Ожидает подсчёта",
@@ -572,7 +593,7 @@ function adminCounts(rows) {
 }
 function adminEntry(entry, formatter) {
   const { person, exercise, reps, status, reason, votes, received_at: receivedAt } = entry;
-  const outcome = Object.hasOwn(adminStatuses, status) ? adminStatuses[status] : "Нет результата";
+  const outcome = entry.manual ? "Записан вручную" : Object.hasOwn(adminStatuses, status) ? adminStatuses[status] : "Нет результата";
   const explanation = Object.hasOwn(adminReasons, reason) ? adminReasons[reason] :
     status === "error" ? "Видео не удалось обработать." : "";
   const confidence = { high: "Высокая уверенность", limited: "Ограниченная уверенность" }[entry.count_confidence];
@@ -710,7 +731,7 @@ function render() {
   } else {
     view.innerHTML = { stats: dashboard, group: ranking, goals: goalPage }[state.tab](data);
   }
-  if (state.statusForm === "set-delete" && state.status) {
+  if (["set-delete", "review"].includes(state.statusForm) && state.status) {
     view.insertAdjacentHTML("afterbegin", `<p role="status" class="panel">${escapeHtml(state.status)}</p>`);
   }
 }
@@ -887,6 +908,9 @@ function goalChanges(form) {
 }
 function settingsChange(form) {
   const name = form.dataset.settings;
+  if (name === "review") return { resource: "review",
+    payload: { id: Number(form.elements.setId.value), exercise: form.elements.exercise.value, reps: Number(form.elements.reps.value) },
+    saved: "Подход записан вручную." };
   if (name === "goal") {
     const goals = goalChanges(form);
     return { resource: "goals", payload: { goals }, saved: "Цели сохранены.",
@@ -950,6 +974,7 @@ document.addEventListener("submit", async (event) => {
   } catch (error) {
     state.status = error.message || "Не удалось сохранить изменения.";
     status.textContent = state.status;
+    if (error.refreshReview) await load();
   } finally {
     state.busy = false;
     controls.forEach((control) => { control.disabled = false; });

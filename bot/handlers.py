@@ -1,10 +1,11 @@
 """Handle one Telegram update and acknowledge it only after committing its effects."""
 
+import re
 import time
 from datetime import datetime
 
+from .corrections import correct_set
 from .ledger import (
-    correct_estimate,
     group_progress,
     post,
     progress,
@@ -174,7 +175,6 @@ def handle(
     username,
     miniapp_url="",
     has_main_web_app=False,
-    is_admin=None,
 ):
     callback = update.get("callback_query", {})
     msg = callback.get("message") or update.get("message") or {}
@@ -219,27 +219,47 @@ def handle(
         video = msg.get("video_note") or msg.get("video")
         topic = msg.get("message_thread_id") if msg.get("is_topic_message") else None
         target = msg.get("reply_to_message") or {}
+        if callback and (callback.get("data") or "").startswith("manual:"):
+            choice = re.fullmatch(
+                r"manual:([0-9]{1,16}):(pushup|squat)", callback["data"]
+            )
+            if choice:
+                correct_set(
+                    db,
+                    cid,
+                    uid,
+                    status_id=msg["message_id"],
+                    choice_id=int(choice[1]),
+                    exercise=choice[2],
+                )
+            return callback["id"]
         if (
             not callback
             and not video
             and not msg.get("forward_origin")
             and target.get("message_id")
-            and len(words) == 1
-            and words[0].isascii()
-            and words[0].isdigit()
-            and len(words[0]) <= 6
         ):
-            correct_estimate(
-                db,
-                cid,
-                target["message_id"],
-                uid,
-                int(words[0]),
-                is_admin,
-                msg["message_id"],
-                topic,
+            match = re.fullmatch(
+                r"([0-9]{1,6})(?:\s+(отжимани(?:й|я|е)|приседани(?:й|я|е)))?",
+                (msg.get("text") or "").strip().lower(),
             )
-            return
+            if match:
+                kind = match[2]
+                exercise = (
+                    ("pushup" if kind.startswith("отжим") else "squat")
+                    if kind
+                    else None
+                )
+                correct_set(
+                    db,
+                    cid,
+                    uid,
+                    status_id=target["message_id"],
+                    reps=int(match[1]),
+                    exercise=exercise,
+                    reply_id=msg["message_id"],
+                )
+                return
         if cmd == "/reps" and not video:
             if miniapp_url:
                 post(
