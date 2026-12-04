@@ -890,6 +890,78 @@ class BotTest(unittest.TestCase):
         jobs = self.db.execute("SELECT uid,submitted_by FROM sets").fetchall()
         self.assertEqual([tuple(row.values()) for row in jobs], [(12, 11)])
 
+    def test_flex_crop_fallback_credits_one_measured_set(self):
+        from bot.squats import SquatCycle
+
+        self.send(text="/start")
+        mid = self.send(video=True, stable_id="synthetic")
+        job = self.db.execute("SELECT * FROM sets WHERE mid=%s", (mid,)).fetchone()
+        verdict = {
+            "activity": "squat",
+            "confidence": "high",
+            "evidence": "Upright knee flexion.",
+        }
+        completed = {
+            "status": "completed",
+            "output": [
+                {
+                    "type": "message",
+                    "content": [{"type": "output_text", "text": json.dumps(verdict)}],
+                }
+            ],
+        }
+        api = Mock()
+        api.download.side_effect = lambda _, path: path.write_bytes(b"synthetic")
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("bot.__main__.DATA", Path(directory)),
+            patch.dict(
+                os.environ,
+                {
+                    "OPENAI_API_KEY": "fixture",
+                    "OPENAI_VISION_MODEL": "",
+                    "PUSHUP_REVIEW_SERVICE_TIER": "flex",
+                },
+            ),
+            patch("bot.analysis.classify_squats", return_value=None),
+            patch(
+                "pushup_counter.count_video", return_value={"status": "unresolved"}
+            ) as local,
+            patch(
+                "bot.analysis.cropped_motion_candidates",
+                return_value=[SquatCycle(0, 4, 8), SquatCycle(8, 12, 16)],
+            ),
+            patch("bot.crop_review._sheet", return_value="synthetic"),
+            patch(
+                "pushup_counter.review_tier._post",
+                side_effect=[
+                    (429, b'{"error":{"code":"resource_unavailable"}}'),
+                    (200, json.dumps(completed).encode()),
+                ],
+            ) as post,
+        ):
+            result = analyze_job(api, job, "api", Path(directory), self.dsn)
+            self.assertEqual(
+                (result["exercise"], result["estimate"], result["status"]),
+                ("squat", 2, "estimated"),
+            )
+            self.assertEqual(local.call_count, 1)
+            self.assertEqual(local.call_args.kwargs["backend"], "offline")
+            self.assertEqual(
+                [
+                    json.loads(call.args[0])["service_tier"]
+                    for call in post.call_args_list
+                ],
+                ["flex", "default"],
+            )
+            complete(self.db, job, result, -42)
+            complete(self.db, job, result, -42)
+            self.send(video=True, stable_id="synthetic")
+            self.assertEqual(
+                self.db.execute("SELECT count(*) AS n FROM sets").fetchone()["n"], 1
+            )
+            self.assertEqual(progress(self.db, 11, "2026-03-28", "squat")["total"], 2)
+
     def test_byte_duplicates_before_inference(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
