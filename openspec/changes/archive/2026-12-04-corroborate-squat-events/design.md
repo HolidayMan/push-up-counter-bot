@@ -1,0 +1,5 @@
+## Decisions
+
+Compare the original video against the pinned engine’s optical estimator only when the bilateral decision fails, the selected series matches a complete track from one leg, and at least two cycles were observed. All three spatial masks must match the whole-clip count. Compare start, bottom and end times in order, within three pose samples at 8 fps. Reject unobservable intervals and motion warnings other than a localized region. A localized signal can corroborate an articulated limb only through agreement across all three phases. For a cropped-motion estimate, require clean high-confidence optical flow with the same number and each bottom inside the estimated interval before spending CPU on the pinned heavy pose model. Both newly measured legs must yield the complete count with synchronized bottoms, and at least one complete track must pass all optical phase checks. Missing model or failed verification preserves the estimate.
+
+When corresponding bottom timestamps differ in a sustained low posture, require mutual containment of the bottom frames inside the two measured cycles. Preserve existing timing-based matching and the shorter interval choice.

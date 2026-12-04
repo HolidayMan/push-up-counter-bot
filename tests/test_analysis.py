@@ -15,6 +15,13 @@ class ReviewTest(unittest.TestCase):
             patch("bot.analysis.classify_squats", return_value=None)
         )
 
+    def test_stepping_stance_abstains_before_resampling(self):
+        result = {"status": "unresolved", "reason": "stepping_stance"}
+        self.classify.return_value = result
+        with patch("pushup_counter.count_video") as count:
+            self.assertEqual(best_effort_count(Path("clip"), "offline", None), result)
+            count.assert_not_called()
+
     def test_squat_uses_local_pose_estimate_without_pushup_engine(self):
         result = {
             "status": "estimated",
@@ -251,6 +258,111 @@ class SquatCyclesTest(unittest.TestCase):
                 self.assertEqual(
                     _bilateral_agreement(poses, _cycle_tracks(poses, 8), 8), expected
                 )
+
+    def test_heavy_gate_requires_both_legs_for_a_majority_of_matching_bottoms(self):
+        from bot.squats import SquatCycle, _bilateral_majority
+
+        cycles = [SquatCycle(i, i + 4, i + 8) for i in (0, 10, 20, 30)]
+        self.assertTrue(_bilateral_majority(cycles, (cycles, cycles[:3]), 8))
+        self.assertFalse(_bilateral_majority(cycles, (cycles, cycles[:2]), 8))
+        later = [SquatCycle(c.start + 5, c.bottom + 5, c.end + 5) for c in cycles]
+        self.assertFalse(_bilateral_majority(cycles, (cycles, later), 8))
+
+    def test_split_stance_needs_repeated_visible_foot_separation(self):
+        from bot.squats import SquatCycle, _closes_split_stance
+
+        cycle = SquatCycle(0, 3, 6)
+        wide = replace(self.bottom, foot=(0.76, 0.90))
+        top = (self.top, self.top)
+        split = (self.bottom, wide)
+        self.assertTrue(
+            _closes_split_stance([top] * 2 + [split] * 3 + [top] * 4, cycle)
+        )
+        self.assertFalse(_closes_split_stance([top] * 3 + [split] + [top] * 5, cycle))
+        self.assertFalse(_closes_split_stance([split] * 9, cycle))
+        self.assertFalse(_closes_split_stance([(None, wide)] * 9, cycle))
+
+    def test_shifted_bottom_in_same_descent_is_one_squat(self):
+        from bot.squats import SquatCycle, _merge_cycles
+
+        first = SquatCycle(0, 5, 10)
+        long = SquatCycle(15, 23, 28)
+        shifted = SquatCycle(16, 18, 27)
+        following = SquatCycle(28, 33, 38)
+        self.assertEqual(
+            _merge_cycles([first, long], [shifted, following], 8),
+            [first, shifted, following],
+        )
+
+    def test_optical_squat_confirmation_requires_all_phases(self):
+        from bot.squats import SquatCycle, _pose_motion_agreement
+
+        cycles = [SquatCycle(0, 4, 8), SquatCycle(9, 13, 17)]
+        events = [
+            {"start_s": c.start / 8, "bottom_s": c.bottom / 8, "end_s": c.end / 8}
+            for c in cycles
+        ]
+        good = {
+            "counts_by_spatial_mask": [2, 2, 2],
+            "events": events,
+            "reasons": ["motion_concentrated_at_edge_or_small_region"],
+        }
+        for motion, expected in (
+            (good, True),
+            (dict(good, events=[events[0], dict(events[1], end_s=3)]), False),
+            (dict(good, counts_by_spatial_mask=[2, 1, 2]), False),
+            (dict(good, visibility_probe={"featureless_intervals_s": [[1, 2]]}), False),
+            (dict(good, reasons=["substantial_camera_motion"]), False),
+        ):
+            with (
+                self.subTest(motion=motion),
+                patch("pushup_counter.motion.propose_motion", return_value=motion),
+            ):
+                self.assertEqual(
+                    _pose_motion_agreement(Path("clip"), cycles, 8), expected
+                )
+
+    def test_crop_motion_requires_two_new_anatomical_tracks(self):
+        from bot.squats import SquatCycle, _pose_motion_agreement
+
+        cycles = [SquatCycle(0, 4, 8), SquatCycle(9, 13, 17)]
+        flow = {
+            "counts_by_spatial_mask": [2, 2, 2],
+            "confidence": "high",
+            "events": [
+                {"start_s": c.start / 8, "bottom_s": c.bottom / 8, "end_s": c.end / 8}
+                for c in cycles
+            ],
+        }
+        for tracks, expected in (((cycles, []), False), ((cycles, cycles), True)):
+            with (
+                self.subTest(expected=expected),
+                patch("pushup_counter.motion.propose_motion", return_value=flow),
+                patch("pushup_counter.count_pushups._observe", return_value=[]),
+                patch("bot.squats._cycle_tracks", return_value=tracks),
+            ):
+                self.assertEqual(
+                    _pose_motion_agreement(Path("clip"), cycles, 8, "heavy.task"),
+                    expected,
+                )
+
+    def test_missing_heavy_model_cannot_confirm_a_crop(self):
+        from bot.squats import SquatCycle, _pose_motion_agreement
+
+        cycles = [SquatCycle(0, 4, 8), SquatCycle(10, 14, 18)]
+        motion = {
+            "counts_by_spatial_mask": [2, 2, 2],
+            "confidence": "high",
+            "events": [{"bottom_s": 0.5}, {"bottom_s": 1.75}],
+        }
+        with (
+            patch("pushup_counter.motion.propose_motion", return_value=motion),
+            patch("pushup_counter.count_pushups._observe", side_effect=OSError),
+            self.assertLogs(level="WARNING"),
+        ):
+            self.assertFalse(
+                _pose_motion_agreement(Path("clip"), cycles, 8, "missing.task")
+            )
 
     def test_accepts_occluded_far_leg_when_near_leg_is_visible(self):
         poses = [(leg, None) for leg in self.cycle]

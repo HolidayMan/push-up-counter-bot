@@ -500,6 +500,26 @@ class BotTest(unittest.TestCase):
         )
         self.assertEqual(progress(self.db, 11, "2026-03-28", "squat")["total"], 8)
 
+    def test_squat_with_pose_motion_agreement_is_high_confidence(self):
+        self.send(video=True)
+        job = self.db.execute("SELECT * FROM sets").fetchone()
+        complete(
+            self.db,
+            job,
+            {
+                "status": "counted",
+                "count": 6,
+                "exercise": "squat",
+                "bilateral_pose_agreement": False,
+                "pose_motion_agreement": True,
+            },
+            -42,
+        )
+        api = Mock()
+        deliver(api, self.db)
+        self.assertEqual(api.call.call_args.args[0], "setMessageReaction")
+        self.assertEqual(progress(self.db, 11, "2026-03-28", "squat")["total"], 6)
+
     def test_reaction_rejection_preserves_credit_without_chat_reply(self):
         self.send(video=True)
         job = self.db.execute("SELECT * FROM sets").fetchone()

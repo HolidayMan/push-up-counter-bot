@@ -41,7 +41,9 @@ def best_effort_count(path, backend, cache):
         logging.warning("Squat pose analysis unavailable: %s", type(exc).__name__)
         squat = None
 
-    if squat is not None and squat["status"] == "counted":
+    if squat is not None and (
+        squat["status"] == "counted" or squat.get("reason") == "stepping_stance"
+    ):
         return squat
     if (
         squat is not None

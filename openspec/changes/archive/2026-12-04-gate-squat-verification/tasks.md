@@ -1,0 +1,2 @@
+- [x] 1.1 Add evidence gating, split-stance handling and regression tests.
+- [x] 1.2 Compare observed counts, confidence, controls and timing through the bot.

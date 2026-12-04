@@ -34,7 +34,7 @@ The ledger SHALL prevent repeat credit from redelivered updates, forwarded copie
 
 ### Requirement: Report the decision in one reply
 
-The bot SHALL credit confirmed counts and numerical estimates once. With quiet mode enabled, for a new submission without technical errors, the bot SHALL react with 👍 when a positive push-up count is confirmed by at least two recognition methods or both legs independently identify at least two synchronized squat cycles with visible pose coverage across the clip. The bot SHALL reply with the credited count for estimates and explain uncredited outcomes. An existing counting message from a previous deployment SHALL be edited with the result.
+The bot SHALL credit confirmed counts and numerical estimates once. With quiet mode enabled, for a new submission without technical errors, the bot SHALL react with 👍 when a positive push-up count is confirmed by at least two recognition methods or both legs independently identify at least two synchronized squat cycles with visible pose coverage across the clip, or one leg tracks all squat cycles and whole-clip optical motion corroborates each descent, bottom and return. The bot SHALL reply with the credited count for estimates and explain uncredited outcomes. An existing counting message from a previous deployment SHALL be edited with the result.
 
 #### Scenario: Confirm a count
 
@@ -45,6 +45,21 @@ The bot SHALL credit confirmed counts and numerical estimates once. With quiet m
 
 - **WHEN** quiet mode is enabled, both legs complete the same two or more synchronized squat cycles and at least one leg remains visible throughout the recording
 - **THEN** the bot adds 👍 to the video and credits the squat count.
+
+#### Scenario: Confirm a squat with an occluded far leg
+
+- **WHEN** one leg tracks every complete squat and all motion masks agree on the total with aligned descent, bottom and return times
+- **THEN** quiet mode credits the original count once and reacts with 👍.
+
+#### Scenario: Confirm a motion-based crop estimate
+
+- **WHEN** clean whole-clip flow agrees with the crop estimate and an additional pose pass measures every repetition with both legs synchronized and at least one complete track matching all optical phases
+- **THEN** the bot credits the original estimate as a confirmed count.
+
+#### Scenario: Motion disagrees with the pose phases
+
+- **WHEN** a single-leg estimate has the same total as optical motion but the event phases disagree
+- **THEN** the bot retains the limited-confidence estimate.
 
 #### Scenario: An estimate is returned
 
@@ -140,3 +155,17 @@ The bot SHALL allow the athlete or a current group administrator to replace an e
 
 - **WHEN** another participant without administrator rights replies with a number
 - **THEN** the stored credit stays unchanged.
+
+### Requirement: Select squat verification from measured leg evidence
+The bot SHALL reserve heavy crop verification for sequences with a measured bottom on both lite leg tracks for a majority of proposed repetitions. A skipped verification SHALL retain the existing limited estimate unless the clip independently meets a rejection criterion.
+
+#### Scenario: Sparse bilateral evidence
+- **WHEN** fewer than or exactly half the proposed bottoms have matching measurements on both legs
+- **THEN** the heavy verification pass is skipped.
+
+### Requirement: Abstain on a repeated stepping stance
+The bot SHALL withhold a provisional squat credit when the observed ankles repeatedly move from a split stance to a closed stance across every proposed cycle.
+
+#### Scenario: Reverse lunges with a stable front foot
+- **WHEN** multiple candidate cycles lack bilateral confirmation and both ankles are observed closing a split stance on every return
+- **THEN** the bot returns an unresolved stepping-stance result.
