@@ -201,3 +201,5 @@ a.action{display:inline-block;text-decoration:none}
 .review-set .review-date, .review-set small { grid-column: 1 / -1; }
 .review-set label { display: grid; gap: .3rem; }
 .review-set input, .review-set select { width: 100%; min-width: 0; }
+
+.benchmark-clip { display: flex; align-items: center; gap: .6rem; padding: .5rem 0; }

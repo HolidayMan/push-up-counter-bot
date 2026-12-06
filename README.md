@@ -28,6 +28,8 @@ Reply directly to the bot’s result with 0–999999 repetitions. Only the attri
 
 The Mini App home shows **Подходы на проверку** when the viewer has uncredited videos, including older submissions without a linked bot reply. Enter the count and exercise to resolve the original set. Open items appear newest first, regardless of the selected statistics period.
 
+For private opt-in regression fixtures, see the [benchmark export and runner setup](docs/consented-benchmark.md).
+
 ## Telegram Mini App
 
 Set `ADMIN_TELEGRAM_USER_ID` in the private environment file to the numeric Telegram ID of the owner. The owner sees a read-only operations screen with queue health and recent recognition results. An empty value disables access.

@@ -94,6 +94,11 @@ async function api(path, options = {}) {
     throw new Error("Не удалось подключиться. Попробуйте ещё раз.");
   }
   if (!response.ok) {
+    if (path === "/api/benchmark-consent" && response.status === 409) {
+      const error = new Error("Настройки изменились. Проверьте текущий выбор и сохраните снова.");
+      error.refreshReview = true;
+      throw error;
+    }
     if (path === "/api/review" && [404, 409].includes(response.status)) {
       const error = new Error("Подход уже изменён. Список обновлён.");
       error.refreshReview = true;
@@ -124,6 +129,7 @@ function dashboardPath(member, before) {
   if (exercise === "all") query.set("sort", state.groupSort);
   if (date && period !== "all") query.set("date", date);
   if (member) query.set("member", member);
+  if (state.tab === "goals" && !member) query.set("benchmark_settings", "1");
   if (before) query.set("history_before", before);
   return "/api/dashboard?" + query;
 }
@@ -501,6 +507,26 @@ function restSettings(data) {
     </form>
   </section>`;
 }
+function benchmarkSettings(data) {
+  const pref = data.benchmark;
+  if (!pref) return "";
+  const time = new Intl.DateTimeFormat("ru-RU", {
+    timeZone: data.timezone, day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
+  });
+  const modes = { off: "Доступ закрыт", selected: "Только выбранные видео", all: "Все мои исправленные видео, включая будущие" };
+  return `<form data-settings="benchmark-consent" class="panel">
+    <strong>Видео для проверки счётчика</strong>
+    <p class="muted">Тестовые агенты REPS смогут скачивать оригиналы ваших исправленных видео и проверять подсчёт локально. При отзыве скачивание прекращается, а тестовые копии удаляются при следующей синхронизации.</p>
+    <label class="field">Доступ к видео<select name="mode">
+      ${Object.entries(modes).map(([key, title]) => `<option value="${key}" ${key === pref.mode ? "selected" : ""}>${title}</option>`).join("")}
+    </select></label>
+    <fieldset data-clip-selection ${pref.mode === "selected" ? "" : "hidden"}><legend>Мои исправленные подходы</legend>
+      ${pref.clips.map((clip) => `<label class="benchmark-clip"><input type="checkbox" name="clip" value="${clip.id}" ${clip.selected ? "checked" : ""}>
+        ${time.format(clip.sent * 1000)} · ${exercises[clip.exercise]} · ${clip.count} повт.</label>`).join("") || '<p class="muted">Пока нет исправленных подходов.</p>'}
+    </fieldset>
+    <button class="action">Сохранить доступ</button>${formStatus("benchmark-consent")}
+  </form>`;
+}
 function goalPage(data) {
   return `<h1>Мои цели</h1><div class="stack"><form data-settings="goal" class="panel"><strong>Повторения в день</strong>
     <p class="muted">Первая цель действует с сегодняшнего дня, изменения — с завтрашнего. Введите 0, чтобы отключить упражнение.</p>
@@ -514,7 +540,7 @@ function goalPage(data) {
     }).join("")}<button class="action" ${state.busy ? "disabled" : ""}>Сохранить цели</button>
     ${formStatus("goal")}</form>
     <p class="muted schedule-history">Изменения расписания и целей сохраняют результаты за прошлые дни.</p>
-    ${trainingSettings(data)}${restSettings(data)}</div>`;
+    ${benchmarkSettings(data)}${trainingSettings(data)}${restSettings(data)}</div>`;
 }
 
 function releaseVideo() {
@@ -897,6 +923,9 @@ function updateWeekdays(form) {
 }
 document.addEventListener("change", (event) => {
   const form = event.target.form;
+  if (form?.dataset.settings === "benchmark-consent" && event.target.name === "mode") {
+    form.querySelector("[data-clip-selection]").hidden = event.target.value !== "selected";
+  }
   if (form?.dataset.settings?.endsWith("-schedule")) updateWeekdays(form);
 });
 function goalChanges(form) {
@@ -908,6 +937,11 @@ function goalChanges(form) {
 }
 function settingsChange(form) {
   const name = form.dataset.settings;
+  if (name === "benchmark-consent") {
+    const mode = form.elements.mode.value;
+    const ids = mode === "selected" ? [...form.querySelectorAll("input[name=clip]:checked")].map(input => Number(input.value)) : [];
+    return { resource: name, payload: { mode, ids, revision: state.dashboard.benchmark.revision }, saved: "Доступ к видео сохранён." };
+  }
   if (name === "review") return { resource: "review",
     payload: { id: Number(form.elements.setId.value), exercise: form.elements.exercise.value, reps: Number(form.elements.reps.value) },
     saved: "Подход записан вручную." };

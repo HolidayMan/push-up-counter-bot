@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import io
 import json
 import os
 import time
@@ -14,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from psycopg.conninfo import make_conninfo
 
+from bot.corrections import correct_set
 from bot.ledger import complete, connect, grant_automatic_rest, initialize
 from bot.telegram import TelegramError
 from bot.web import (
@@ -84,6 +86,7 @@ class PagesFrontendTest(unittest.TestCase):
             ("/api/admin", "GET"),
             ("/api/admin/quiet-mode", "POST"),
             ("/api/goals", "POST"),
+            ("/api/benchmark-consent", "POST"),
             ("/api/review", "POST"),
             ("/api/sets/42/delete", "POST"),
             ("/api/video/42", "GET"),
@@ -346,6 +349,164 @@ class DashboardTest(unittest.TestCase):
         else:
             result.update(status="counted", count=count)
         complete(self.db, job, result, GROUP)
+
+    def test_scoped_benchmark_export(self):
+        day = "2026-03-30"
+        data = b"synthetic exercise media"
+        digest = hashlib.sha256(data).hexdigest()
+        self.record(71, 1, day, "squat", 26, estimated=True)
+        self.db.execute(
+            "UPDATE sets SET sha256=%s,status_message_id=72 WHERE mid=71", (digest,)
+        )
+
+        class Media(io.BytesIO):
+            headers = {"Content-Length": str(len(data))}
+
+        api = FakeTelegram()
+        api.open_file = lambda file_id: Media(data)
+        server = start_web(
+            api,
+            GROUP,
+            ZoneInfo("UTC"),
+            port=0,
+            host="127.0.0.1",
+            connect_db=lambda: connect(self.dsn),
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        self.addCleanup(conn.close)
+        token = "1" * 64
+
+        def get(suffix, status, *, key=token, method="GET"):
+            conn.request(
+                method,
+                "/api/benchmark/" + suffix,
+                headers={"Authorization": "Bearer " + key},
+            )
+            response = conn.getresponse()
+            body = response.read()
+            self.assertEqual(response.status, status, body)
+            return body
+
+        def pref(mode, revision, ids=None, *, uid=1, expected=200):
+            api.response = {"status": "member", "user": {"id": uid}}
+            conn.request(
+                "POST",
+                "/api/benchmark-consent",
+                json.dumps({"mode": mode, "revision": revision, "ids": ids or []}),
+                headers={
+                    "Authorization": "tma " + init_data(uid=uid),
+                    "Content-Type": "application/json",
+                },
+            )
+            res = conn.getresponse()
+            body = res.read()
+            self.assertEqual(res.status, expected, body)
+
+        def own_settings(uid=1, member=None):
+            api.response = {"status": "member", "user": {"id": uid}}
+            path = "/api/dashboard?benchmark_settings=1"
+            if member:
+                path += f"&member={member}"
+            conn.request(
+                "GET", path, headers={"Authorization": "tma " + init_data(uid=uid)}
+            )
+            res = conn.getresponse()
+            return json.load(res).get("benchmark")
+
+        def correct(count, reply):
+            self.assertEqual(
+                correct_set(
+                    self.db, GROUP, 1, status_id=72, reps=count, reply_id=reply
+                ),
+                "saved",
+            )
+
+        media = "media/" + digest
+        with patch.dict(os.environ, {"BENCHMARK_READER_SHA256": ""}):
+            get("manifest", 404)
+        with patch.dict(
+            os.environ,
+            {"BENCHMARK_READER_SHA256": hashlib.sha256(token.encode()).hexdigest()},
+        ):
+            get("manifest", 404, key="wrong")
+            get("manifest", 404, method="POST")
+            self.assertEqual(
+                own_settings(), {"mode": "off", "revision": 0, "clips": []}
+            )
+            pref("all", 0)
+            self.assertEqual(json.loads(get("manifest", 200)), [])
+            correct(26, 81)
+            self.assertEqual(json.loads(get("manifest", 200)), [])
+            correct(27, 82)
+            self.assertEqual(get(media, 200), data)
+            pref("off", 1)
+            get(media, 404)
+            pref("all", 1, expected=409)
+            pref("selected", 0, [71], uid=2, expected=400)
+            self.assertIsNone(own_settings(2, member=1))
+            self.assertEqual(own_settings()["clips"][0]["id"], 71)
+            pref("selected", 2, [])
+            get(media, 404)
+            pref("selected", 3, [71])
+            self.assertEqual(
+                json.loads(get("manifest", 200)),
+                [dict(sha256=digest, exercise="squat", count=27)],
+            )
+            self.assertEqual(get(media, 200), data)
+            correct(28, 86)
+            self.assertEqual(json.loads(get("manifest", 200))[0]["count"], 28)
+            # A second corrected set remains private in selected mode.
+            second = hashlib.sha256(b"second synthetic original").hexdigest()
+            self.record(100, 1, day, "pushup", 9, estimated=True)
+            self.db.execute(
+                "UPDATE sets SET sha256=%s,status_message_id=101 WHERE mid=100",
+                (second,),
+            )
+            self.assertEqual(
+                correct_set(self.db, GROUP, 1, status_id=101, reps=10, reply_id=102),
+                "saved",
+            )
+            get("media/" + second, 404)
+            self.assertEqual(len(json.loads(get("manifest", 200))), 1)
+            pref("off", 4)
+            self.assertEqual(json.loads(get("manifest", 200)), [])
+            get(media, 404)
+            self.db.execute("UPDATE sets SET origin_kind='forward' WHERE mid=71")
+            pref("all", 5)
+            get(media, 404)
+
+            self.assertEqual(
+                [r["sha256"] for r in json.loads(get("manifest", 200))], [second]
+            )
+            self.db.execute("DELETE FROM outbox WHERE status_for=100")
+            self.db.execute("DELETE FROM sets WHERE mid=100")
+
+            # A previously rejected set has no earlier credit. Its explicit
+            # Mini App correction establishes both its exercise and count.
+            self.db.execute("DELETE FROM squat_credits WHERE mid=71")
+            self.db.execute(
+                "UPDATE sets SET origin_kind='direct',detail='{}' WHERE mid=71"
+            )
+            self.assertEqual(
+                correct_set(self.db, GROUP, 1, mid=71, exercise="pushup", reps=4),
+                "saved",
+            )
+            self.assertEqual(
+                json.loads(get("manifest", 200)),
+                [dict(sha256=digest, exercise="pushup", count=4)],
+            )
+            self.db.execute("UPDATE sets SET reps=5 WHERE mid=71")
+            get(media, 404)
+            self.db.execute("DELETE FROM outbox WHERE status_for=71")
+            self.db.execute("DELETE FROM sets WHERE mid=71")
+            self.assertEqual(
+                self.db.execute(
+                    "SELECT COUNT(*) AS n FROM benchmark_selections"
+                ).fetchone()["n"],
+                0,
+            )
 
     def test_owner_quiet_mode_persists_and_controls_new_results(self):
         server = start_web(

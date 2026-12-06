@@ -18,6 +18,7 @@ from urllib.parse import parse_qsl
 
 from psycopg import sql
 
+from . import benchmark_export
 from .corrections import correct_set, pending_reviews
 from .ledger import (
     GOAL_TABLES,
@@ -654,6 +655,11 @@ def dashboard(db, group, user, today, query):
     if viewer_streak.pop("today_goal")["streak"] is None:
         viewer_streak = None
     return {
+        **(
+            {"benchmark": benchmark_export.settings(db, uid)}
+            if uid == viewer["id"] and query.get("benchmark_settings") == "1"
+            else {}
+        ),
         "review_sets": pending_reviews(db, uid) if uid == viewer["id"] else [],
         "viewer_streak": viewer_streak,
         "day": day,
@@ -932,29 +938,32 @@ class MiniAppHandler(BaseHTTPRequestHandler):
     def _json(self, status, data):
         self._send(status, json.dumps(data).encode(), "application/json")
 
-    def _body(self):
+    def _body(self, limit=2048):
         if self.headers.get("Transfer-Encoding"):
             raise RequestError(400, "invalid_body")
         if self.headers.get_content_type() != "application/json":
             raise RequestError(415, "expected_json")
         lengths = self.headers.get_all("Content-Length", [])
-        if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,4}", lengths[0]):
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,7}", lengths[0]):
             raise RequestError(400, "invalid_body")
-        if not 0 < int(lengths[0]) <= 2048:
+        if not 0 < int(lengths[0]) <= limit:
             raise RequestError(413, "invalid_body")
         return json.loads(
             self.rfile.read(int(lengths[0])), object_pairs_hook=_unique_pairs
         )
 
-    def _video(self, mid):
+    def _video(self, mid=None, *, benchmark_hash=None):
         if not self.server.video_slots.acquire(blocking=False):
             raise RequestError(503, "video_busy")
         try:
             # The worker checks the ledger's bot and group identity before starting HTTP.
             with closing(self.server.connect_db()) as db:
-                row = db.execute(
-                    "SELECT file_id FROM sets WHERE mid=%s", (mid,)
-                ).fetchone()
+                if benchmark_hash is not None:
+                    row = benchmark_export.eligible(db, benchmark_hash)
+                else:
+                    row = db.execute(
+                        "SELECT file_id FROM sets WHERE mid=%s", (mid,)
+                    ).fetchone()
             if not row:
                 raise RequestError(404, "video_not_found")
             try:
@@ -1006,7 +1015,27 @@ class MiniAppHandler(BaseHTTPRequestHandler):
                 raise RequestError(404, "not_found") from None
             self._send(200, body, content_type)
             return
+        if path.startswith("/api/benchmark/"):
+            if (
+                self.command != "GET"
+                or query
+                or not benchmark_export.authorized(
+                    self.headers.get_all("Authorization", [])
+                )
+            ):
+                raise RequestError(404, "not_found")
+            if path == "/api/benchmark/manifest":
+                with closing(self.server.connect_db()) as db:
+                    self._json(200, benchmark_export.eligible(db))
+            elif media := re.fullmatch(r"/api/benchmark/media/([a-f0-9]{64})", path):
+                self._video(benchmark_hash=media[1])
+            else:
+                raise RequestError(404, "not_found")
+            return
         dashboard_request = self.command == "GET" and path == "/api/dashboard"
+        consent_request = (
+            self.command == "POST" and path == "/api/benchmark-consent" and not query
+        )
         admin_request = self.command == "GET" and path == "/api/admin"
         review_request = self.command == "POST" and path == "/api/review"
         quiet_mode_request = self.command == "POST" and path == QUIET_MODE_PATH
@@ -1021,6 +1050,7 @@ class MiniAppHandler(BaseHTTPRequestHandler):
             dashboard_request
             or admin_request
             or quiet_mode_request
+            or consent_request
             or review_request
             or mutation
             or video_request
@@ -1063,6 +1093,14 @@ class MiniAppHandler(BaseHTTPRequestHandler):
             with closing(self.server.connect_db()) as db, db.transaction():
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 result = dashboard(db, self.server.group, user, today, _query(query))
+        elif consent_request:
+            payload = self._body(limit=262144)
+            try:
+                with closing(self.server.connect_db()) as db:
+                    benchmark_export.save(db, user["id"], payload)
+            except benchmark_export.StaleConsent:
+                raise RequestError(409, "consent_changed") from None
+            result = {"saved": True}
         elif review_request:
             payload = self._body()
             if (
@@ -1151,7 +1189,7 @@ class MiniAppHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         path, _, _ = self.path.partition("?")
         if (
-            path in (QUIET_MODE_PATH, "/api/review")
+            path in (QUIET_MODE_PATH, "/api/review", "/api/benchmark-consent")
             or path in MUTATIONS
             or DELETE_SET_PATH.fullmatch(path)
         ):
