@@ -203,3 +203,9 @@ a.action{display:inline-block;text-decoration:none}
 .review-set input, .review-set select { width: 100%; min-width: 0; }
 
 .benchmark-clip { display: flex; align-items: center; gap: .6rem; padding: .5rem 0; }
+
+.dashboard-rest{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-top:12px}
+.dashboard-rest strong{flex:1 1 210px}
+.dashboard-rest button{min-height:44px}
+.dashboard-rest .form-status:not(:empty){flex-basis:100%}
+.dashboard-rest .form-status:empty{position:absolute}

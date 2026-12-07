@@ -1,0 +1,2 @@
+- [x] Share the existing rest-day action with the current dashboard.
+- [x] Check mobile layout, accessibility, eligibility and post-submit status.
