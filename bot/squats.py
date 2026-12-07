@@ -406,7 +406,9 @@ def classify_squats(path):
     legs = []
     anchors = []
     arms = [ArmTrack(), ArmTrack()]
-    for frame, (_, poses, _) in enumerate(_observe(path, DEFAULT_MODEL, gamma_lut)):
+    for frame, (_, poses, _) in enumerate(
+        _observe(path, DEFAULT_MODEL, gamma_lut, include_last_frame=True)
+    ):
         if not poses:
             legs.append((None, None))
             continue
