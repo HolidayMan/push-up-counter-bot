@@ -297,6 +297,7 @@ function dashboard(data) {
     ${debtCard(data)}
     ${cards ? `<h2>Упражнения</h2><div class="grid">${cards}</div>` :
       `<p class="muted">${restDay ? "За этот день подходов нет." : "За этот период целей и подсчитанных подходов нет."}</p>`}
+    ${dashboardRest(data)}
     ${unclassified.length ? `<h2>Другие отправки</h2><div class="panel">${setRows(unclassified, data)}</div>` : ""}
     ${charts ? `<h2>Динамика</h2><div class="grid">${charts}</div>` : ""}${moreHistory(data)}`;
 }
@@ -437,7 +438,7 @@ async function loadMore(button) {
   }
 }
 function formStatus(name) {
-  return `<p class="form-status" role="status">${state.statusForm === name ? escapeHtml(state.status) : ""}</p>`;
+  return `<p id="status-${name}" class="form-status" role="status">${state.statusForm === name ? escapeHtml(state.status) : ""}</p>`;
 }
 function scheduleControls(name, schedule, other, limit = weekdays.length) {
   const effective = schedule.effective_day
@@ -484,6 +485,22 @@ function restMoveForm(rest) {
     <label class="field">На какую дату<select name="to_day">${options(destinations)}</select></label>
     <button class="action">Перенести выходной</button>${formStatus("rest-move")}</form>`;
 }
+function restTodayForm(rest, content, label, className = "") {
+  return `<form data-settings="rest-today" class="${className}" aria-label="Выходной сегодня">
+    ${content}
+    ${rest.can_rest_today ? `<button type="submit" class="action" ${state.busy ? "disabled" : ""}>${label}</button>` : ""}
+    ${formStatus("rest-today")}
+  </form>`;
+}
+function dashboardRest(data) {
+  if (data.end !== data.day || !data.rest) return "";
+  if (!data.rest.can_rest_today) {
+    return state.statusForm === "rest-today" && state.status ?
+      formStatus("rest-today") : "";
+  }
+  return restTodayForm(data.rest, "<strong>Сегодня не тренируешься? Возьми выходной</strong>",
+    "Взять выходной", "panel dashboard-rest");
+}
 function restSettings(data) {
   const rest = data.rest;
   if (!rest) return "";
@@ -499,12 +516,8 @@ function restSettings(data) {
     ${scheduleControls("rest", rest, data.training, rest.week_limit)}
     ${rest.week_days?.length ? `<p class="muted">Выходные на этой неделе: ${rest.week_days.map(day => formatDate(day)).join(", ")}.</p>` : ""}
     ${restMoveForm(rest)}
-    <form data-settings="rest-today">
-      <div class="row"><strong>Отдых сегодня</strong><small>Свободно на этой неделе: ${remaining} из ${rest.week_limit}</small></div>
-      <p class="muted">${today}</p>
-      ${rest.can_rest_today ? `<button class="action" ${state.busy ? "disabled" : ""}>Отдыхать сегодня</button>` : ""}
-      ${formStatus("rest-today")}
-    </form>
+    ${restTodayForm(rest, `<div class="row"><strong>Отдых сегодня</strong><small>Свободно на этой неделе: ${remaining} из ${rest.week_limit}</small></div>
+      <p class="muted">${today}</p>`, "Отдыхать сегодня")}
   </section>`;
 }
 function benchmarkSettings(data) {
@@ -1002,6 +1015,13 @@ document.addEventListener("submit", async (event) => {
     }
     state.busy = false;
     await load();
+    if (name === "rest-today") {
+      const result = view.querySelector("#status-rest-today");
+      if (result) {
+        result.tabIndex = -1;
+        result.focus({ preventScroll: true });
+      }
+    }
     if (name === "training-attendance") {
       view.querySelector('[data-settings="training-attendance"] button')?.focus({ preventScroll: true });
     }
