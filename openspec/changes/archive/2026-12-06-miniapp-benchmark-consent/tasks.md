@@ -1,0 +1,3 @@
+- [x] Replace chat grants with authenticated Mini App preferences.
+- [x] Enforce preferences at list and download time and document the runner connection.
+- [x] Test default, future corrections, selection, stale requests and revocation.

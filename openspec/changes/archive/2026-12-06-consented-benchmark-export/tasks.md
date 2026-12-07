@@ -1,0 +1,3 @@
+- [x] Add per-recording grants and a scoped read-only export.
+- [x] Synchronize an offline-only hash-verified corpus and document setup.
+- [x] Exercise grants, correction updates, integrity and revocation using synthetic data.

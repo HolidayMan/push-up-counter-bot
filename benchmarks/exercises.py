@@ -21,6 +21,8 @@ def main():
     selected = [c for c in cases if not args.case or c["id"] in args.case]
     if not selected or (args.case and set(args.case) - {c["id"] for c in selected}):
         parser.error("Unknown or empty case selection")
+    if args.backend != "offline" and any(c.get("local_only") for c in selected):
+        parser.error("Consented regression fixtures require offline analysis")
     correct = 0
     for case in selected:
         path = args.manifest.parent / case["path"]
@@ -31,7 +33,11 @@ def main():
             clip = Path(work) / "video.mp4"
             shutil.copyfile(path, clip)
             result = best_effort_count(
-                clip, args.backend, args.manifest.parent / "cache"
+                clip,
+                args.backend,
+                Path(work) / "cache"
+                if case.get("local_only")
+                else args.manifest.parent / "cache",
             )
         status = result["status"]
         count = result.get({"counted": "count", "estimated": "estimate"}.get(status))

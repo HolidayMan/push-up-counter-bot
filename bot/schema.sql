@@ -71,3 +71,31 @@ CREATE TABLE IF NOT EXISTS outbox (
     status_for bigint UNIQUE REFERENCES sets(mid)
 );
 ALTER TABLE outbox ADD COLUMN IF NOT EXISTS react boolean NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS benchmark_preferences (
+    uid bigint PRIMARY KEY,
+    mode text NOT NULL DEFAULT 'off' CHECK (mode IN ('off','all','selected')),
+    revision bigint NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS benchmark_selections (
+    mid bigint PRIMARY KEY REFERENCES sets(mid) ON DELETE CASCADE
+);
+
+CREATE OR REPLACE VIEW benchmark_candidates AS
+    SELECT s.uid,s.mid,s.sent,s.sha256,s.file_id,
+           last.entry->>'exercise' AS exercise,
+           COALESCE(c.reps,s.reps) AS count,
+           (last.entry->>'at')::bigint AS corrected_at
+    FROM sets s LEFT JOIN squat_credits c USING(mid)
+    CROSS JOIN LATERAL (SELECT s.detail::jsonb->'manual_changes'->-1 AS entry) last
+    WHERE s.origin_kind='direct' AND s.uid=s.submitted_by
+      AND s.sha256 ~ '^[0-9a-f]{64}$'
+      AND last.entry->'by'=to_jsonb(s.uid)
+      AND last.entry->'new'=to_jsonb(COALESCE(c.reps,s.reps))
+      AND ((last.entry->>'exercise'='pushup' AND s.status='counted' AND c.mid IS NULL)
+        OR (last.entry->>'exercise'='squat' AND s.status='unresolved' AND c.mid IS NOT NULL))
+      AND EXISTS (
+          SELECT FROM jsonb_array_elements(s.detail::jsonb->'manual_changes') edit
+          WHERE edit->'by'=to_jsonb(s.uid) AND edit->>'exercise'=last.entry->>'exercise'
+            AND edit->'previous' IS DISTINCT FROM edit->'new'
+      );
