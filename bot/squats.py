@@ -293,6 +293,18 @@ def _closes_split_stance(legs, cycle):
     return spacing(bottom) - spacing(upright) > 2 * 0.22 * length
 
 
+def _complete_pose_track(cycles, tracks):
+    if cycles in tracks:
+        return cycles
+    # Merging can shorten an interval using the other leg while preserving
+    # every bottom. Verify all three phases on one original leg trajectory.
+    bottoms = [cycle.bottom for cycle in cycles]
+    for track in tracks:
+        if [cycle.bottom for cycle in track] == bottoms:
+            return track
+    return []
+
+
 def _matching_phases(cycles, events, fps):
     return len(cycles) == len(events) and all(
         abs(frame / fps - event[key]) <= 0.375
@@ -458,12 +470,15 @@ def classify_squats(path):
         if motion_fallback and _bilateral_majority(cycles, tracks, FPS)
         else None
     )
-    pose_motion = (
-        not bilateral
-        and len(cycles) >= 2
-        and (bool(heavy_model) or (not motion_fallback and cycles in tracks))
-        and _pose_motion_agreement(path, cycles, FPS, heavy_model, gamma_lut)
-    )
+    pose_motion = False
+    if not bilateral and len(cycles) >= 2:
+        evidence = cycles if heavy_model else []
+        if not motion_fallback:
+            evidence = _complete_pose_track(cycles, tracks)
+        if evidence:
+            pose_motion = _pose_motion_agreement(
+                path, evidence, FPS, heavy_model, gamma_lut
+            )
     confirmed = bilateral or pose_motion
     return {
         "status": "counted" if confirmed else "estimated",
