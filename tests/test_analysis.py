@@ -340,6 +340,52 @@ class SquatCyclesTest(unittest.TestCase):
             [first, shifted, following],
         )
 
+    def test_verify_one_complete_leg_after_merging_shorter_intervals(self):
+        from bot.squats import SquatCycle, _complete_pose_track, _merge_cycles
+
+        full = [SquatCycle(0, 5, 10), SquatCycle(12, 17, 22)]
+        partial = [SquatCycle(2, 5, 8)]
+        merged = _merge_cycles(full, partial, 8)
+        self.assertNotEqual(merged, full)
+        for tracks in ((full, partial), (partial, full)):
+            self.assertEqual(_complete_pose_track(merged, tracks), full)
+        self.assertEqual(_complete_pose_track(merged, (full, merged)), merged)
+        self.assertFalse(_complete_pose_track(merged, (partial, full[1:])))
+        shifted = [replace(full[0], bottom=6), full[1]]
+        self.assertFalse(_complete_pose_track(merged, (shifted, partial)))
+
+    def test_worker_uses_full_track_for_optical_check_after_interval_merge(self):
+        t, m, b = self.top, self.transition, self.bottom
+        near = [t, m, m, b, m, m, t, t, m, m, b, m, t]
+        far = [None, t, m, b, m, t, None] + [None] * 6
+        frames = [(None, [pair], False) for pair in zip(near, far, strict=True)]
+        events = [
+            {"start_s": 0, "bottom_s": 3 / 8, "end_s": 6 / 8},
+            {"start_s": 7 / 8, "bottom_s": 10 / 8, "end_s": 12 / 8},
+        ]
+        with (
+            patch("pushup_counter.count_pushups._observe", return_value=frames),
+            patch("pushup_counter.count_pushups.elbow_signal", return_value=None),
+            patch("bot.squats._leg_pose", side_effect=lambda pair, side: pair[side]),
+            patch("bot.squats._cropped_squat_evidence", return_value=False),
+            patch("pushup_counter.motion.propose_motion") as flow,
+        ):
+            for observed, status in (
+                (events, "counted"),
+                ([events[0], dict(events[1], end_s=3)], "estimated"),
+            ):
+                with self.subTest(status=status):
+                    flow.return_value = {
+                        "counts_by_spatial_mask": [2, 2, 2],
+                        "events": observed,
+                    }
+                    result = best_effort_count(Path("video"), "offline", Path("cache"))
+                    self.assertEqual(result["status"], status)
+                    self.assertEqual(result["count"] or result["estimate"], 2)
+                    self.assertEqual(
+                        result["pose_motion_agreement"], status == "counted"
+                    )
+
     def test_optical_squat_confirmation_requires_all_phases(self):
         from bot.squats import SquatCycle, _pose_motion_agreement
 
