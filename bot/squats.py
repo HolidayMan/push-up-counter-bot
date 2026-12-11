@@ -296,6 +296,7 @@ def _closes_split_stance(legs, cycle):
 def _returns_from_repeated_steps(legs, cycles, fps):
     """Veto a squat sequence only when each return closes a measured stride."""
     smoothed = _smooth_feet(legs)
+    cycle_starts = {cycle.end: cycle.start for cycle in cycles}
     returns = set()
     latest_bottom = None
     for side in (0, 1):
@@ -303,7 +304,11 @@ def _returns_from_repeated_steps(legs, cycles, fps):
         last_seen = None
         for frame, pair in enumerate(smoothed):
             front, rear = pair[side], pair[1 - side]
-            if front is None or rear is None:
+            if front is None:
+                continue
+            if rear is None:
+                if front.standing:
+                    bent.clear()
                 continue
             if last_seen is not None and frame - last_seen > fps * 0.5:
                 bent.clear()
@@ -311,6 +316,8 @@ def _returns_from_repeated_steps(legs, cycles, fps):
             if front.standing:
                 closed = abs(front.foot[0] - rear.foot[0])
                 for earlier in bent:
+                    if earlier <= cycle_starts.get(frame, -1):
+                        continue
                     low = smoothed[earlier]
                     planted, stepping = low[side], low[1 - side]
                     split = abs(planted.foot[0] - stepping.foot[0])
