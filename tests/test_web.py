@@ -801,7 +801,7 @@ class DashboardTest(unittest.TestCase):
     def seed_group_days(self):
         self.db.execute(
             "INSERT INTO goals VALUES (1,'2026-12-10',100),(1,'2026-12-11',120),"
-            "(2,'2026-12-09',110),(2,'2026-12-11',0)"
+            "(2,'2026-12-08',100),(2,'2026-12-09',110),(2,'2026-12-11',0)"
         )
         self.db.execute("INSERT INTO squat_goals VALUES (1,'2026-12-10',30)")
         self.db.execute("INSERT INTO rest_days VALUES (2,'2026-12-09')")
@@ -811,6 +811,10 @@ class DashboardTest(unittest.TestCase):
         self.record(4, 1, "2026-12-09", "pushup", 12)
         self.record(5, 1, "2026-12-10", "squat", 8, estimated=True)
         self.record(6, 2, "2026-12-11", "pushup", 4)
+        self.db.execute("INSERT INTO training_schedules VALUES (2,'2026-12-08','{1}')")
+        self.db.execute("INSERT INTO training_attendance VALUES (2,'2026-12-08')")
+        self.record(7, 2, "2026-12-08", "pushup", 3)
+        self.record(8, 2, "2026-12-08", "squat", 200)
 
     def test_day_ranking_matches_each_members_exercise_and_effective_target(self):
         self.seed_group_days()
@@ -844,6 +848,7 @@ class DashboardTest(unittest.TestCase):
         )
         self.assertEqual(goals("2026-12-10", "squat"), {1: (8, 8, 30, "missed")})
         self.assertEqual(goals("2026-12-10", "all")[1], (115, 108, 130, "missed"))
+        self.assertEqual(goals("2026-12-08", "all")[2], (203, 3, 100, "complete"))
         self.assertEqual(
             goals("2026-12-09", "pushup"),
             {

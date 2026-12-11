@@ -27,6 +27,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     click('[data-move="-1"]');
     await expect(1, "9 дек", "12 повт.", "Без записанной цели");
     await expect(2, "9 дек", "7 повт.", "День отдыха");
+    click('[data-move="-1"]');
+    await expect(2, "8 дек", "3/100");
+    click("[data-exercise=all]");
+    await expect(2, "203 повт.", "к цели 3/100", "Засчитана тренировка");
+    click("[data-exercise=pushup]");
+    await expect(2, "3/100");
+    click('[data-move="1"]');
+    await expect(2, "9 дек", "День отдыха");
     click('[data-move="1"]');
     await expect(1, "10 дек", "107/100");
     click('[data-move="1"]');

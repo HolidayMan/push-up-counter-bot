@@ -380,7 +380,7 @@ function rankedName(member, data) {
     const label = past ? formatDate(goal.day) : "Сегодня";
     let progress = "";
     if (goal.target) {
-      progress = dayView && goal.status !== "complete" && goal.actual > goal.done
+      progress = dayView && state.groupExercise === "all" && goal.actual > goal.done
         ? goal.actual + " повт. · к цели " + goal.done + "/" + goal.target
         : (goal.status === "complete" ? goal.actual : goal.done) + "/" + goal.target;
     } else if (dayView && goal.actual) {
