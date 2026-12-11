@@ -3,11 +3,16 @@ import hmac
 import io
 import json
 import os
+import re
+import shutil
+import subprocess
+import tempfile
 import time
 import unittest
 import uuid
 from datetime import date, datetime, timedelta
 from http.client import HTTPConnection
+from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 from urllib.parse import urlencode
@@ -792,6 +797,135 @@ class DashboardTest(unittest.TestCase):
             historical["ranking"][0]["today_goal"],
             {"done": 0, "actual": 0, "target": 20, "status": "pending", "streak": 0},
         )
+
+    def seed_group_days(self):
+        self.db.execute(
+            "INSERT INTO goals VALUES (1,'2026-12-10',100),(1,'2026-12-11',120),"
+            "(2,'2026-12-08',100),(2,'2026-12-09',110),(2,'2026-12-11',0)"
+        )
+        self.db.execute("INSERT INTO squat_goals VALUES (1,'2026-12-10',30)")
+        self.db.execute("INSERT INTO rest_days VALUES (2,'2026-12-09')")
+        self.record(1, 1, "2026-12-10", "pushup", 107)
+        self.record(2, 2, "2026-12-10", "pushup", 100)
+        self.record(3, 2, "2026-12-09", "pushup", 7)
+        self.record(4, 1, "2026-12-09", "pushup", 12)
+        self.record(5, 1, "2026-12-10", "squat", 8, estimated=True)
+        self.record(6, 2, "2026-12-11", "pushup", 4)
+        self.db.execute("INSERT INTO training_schedules VALUES (2,'2026-12-08','{1}')")
+        self.db.execute("INSERT INTO training_attendance VALUES (2,'2026-12-08')")
+        self.record(7, 2, "2026-12-08", "pushup", 3)
+        self.record(8, 2, "2026-12-08", "squat", 200)
+
+    def test_day_ranking_matches_each_members_exercise_and_effective_target(self):
+        self.seed_group_days()
+
+        def goals(day, exercise):
+            board = dashboard(
+                self.db,
+                GROUP,
+                {"id": 1},
+                date(2026, 12, 11),
+                {"period": "day", "date": day, "exercise": exercise},
+            )
+            result = {}
+            for row in board["ranking"]:
+                goal = row["day_goal"]
+                self.assertEqual(goal["day"], day)
+                result[row["id"]] = (
+                    goal["actual"],
+                    goal["done"],
+                    goal["target"],
+                    goal["status"],
+                )
+            return result
+
+        self.assertEqual(
+            goals("2026-12-10", "pushup"),
+            {
+                1: (107, 100, 100, "complete"),
+                2: (100, 100, 110, "missed"),
+            },
+        )
+        self.assertEqual(goals("2026-12-10", "squat"), {1: (8, 8, 30, "missed")})
+        self.assertEqual(goals("2026-12-10", "all")[1], (115, 108, 130, "missed"))
+        self.assertEqual(goals("2026-12-08", "all")[2], (203, 3, 100, "complete"))
+        self.assertEqual(
+            goals("2026-12-09", "pushup"),
+            {
+                1: (12, 0, 0, "none"),
+                2: (7, 0, 0, "rest"),
+            },
+        )
+        self.assertEqual(
+            goals("2026-12-11", "pushup"),
+            {
+                1: (0, 0, 120, "pending"),
+                2: (4, 0, 0, "none"),
+            },
+        )
+
+    def test_mobile_group_day_arrows_use_the_group_timezone(self):
+        from test_dashboard_rest import CHROME
+
+        if not Path(CHROME).is_file():
+            self.skipTest("requires local Chromium")
+        self.seed_group_days()
+        # It is already December 11 in Warsaw, while UTC is still December 10.
+        instant = datetime.fromisoformat("2026-12-10T23:30:00+00:00")
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return instant.astimezone(tz)
+
+        source = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            static = root / "static"
+            shutil.copytree(source.parent / "bot/static", static)
+            index = static / "index.html"
+            sdk = '<script defer src="https://telegram.org/js/telegram-web-app.js"></script>'
+            stub = (
+                "window.Telegram={WebApp:{ready(){},expand(){},initData:"
+                + json.dumps(init_data())
+                + "}};"
+            )
+            driver = (source / "group-day-browser.js").read_text()
+            index.write_text(
+                index.read_text().replace(sdk, f"<script>{stub}\n{driver}</script>")
+            )
+            with patch("bot.web.STATIC_ROOT", static), patch("bot.web.datetime", Clock):
+                server = start_web(
+                    FakeTelegram(),
+                    GROUP,
+                    ZoneInfo("Europe/Warsaw"),
+                    host="127.0.0.1",
+                    port=0,
+                    connect_db=lambda: connect(self.dsn),
+                )
+                try:
+                    run = subprocess.run(
+                        [
+                            CHROME,
+                            "--headless",
+                            "--disable-background-networking",
+                            "--disable-sync",
+                            "--no-first-run",
+                            "--disable-gpu",
+                            f"--user-data-dir={root / 'profile'}",
+                            "--virtual-time-budget=30000",
+                            "--dump-dom",
+                            f"http://127.0.0.1:{server.server_port}/",
+                        ],
+                        capture_output=True,
+                        timeout=60,
+                        check=True,
+                    )
+                finally:
+                    server.shutdown()
+                    server.server_close()
+            marker = re.search(rb'<body[^>]*data-result="([^"]+)"', run.stdout)
+            self.assertEqual(marker[1].decode() if marker else None, "passed")
 
     def test_today_goal_excludes_squats_without_a_squat_target_in_every_ranking(self):
         self.db.execute("INSERT INTO goals VALUES (1,'2026-04-01',100)")

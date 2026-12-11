@@ -286,7 +286,7 @@ def _training_day_sql(uid, day):
     )
 
 
-def _daily_goals(db, uids, end, *, history=False, today=None, raw=False):
+def _daily_goals(db, uids, end, *, history=False, today=None, raw=False, exercise=None):
     """Fetch independent daily goal progress for all requested participants at once."""
     rows = db.execute(
         sql.SQL(
@@ -318,7 +318,8 @@ def _daily_goals(db, uids, end, *, history=False, today=None, raw=False):
                FROM dates d
                LEFT JOIN LATERAL (
                    SELECT DISTINCT ON (exercise) exercise,target FROM goal_rows
-                   WHERE uid=d.uid AND day<=d.day::text ORDER BY exercise,day DESC
+                   WHERE uid=d.uid AND day<=d.day::text AND exercise=ANY(%s)
+                   ORDER BY exercise,day DESC
                ) g ON g.target>0
                LEFT JOIN activity a ON a.uid=d.uid AND a.day=d.day::text
                    AND a.exercise=g.exercise
@@ -327,7 +328,16 @@ def _daily_goals(db, uids, end, *, history=False, today=None, raw=False):
             rest_day=_rest_day_sql(uid=sql.SQL("d.uid"), day=sql.SQL("d.day")),
             training_day=_training_day_sql(sql.SQL("d.uid"), sql.SQL("d.day")),
         ),
-        (uids, history, end, end, uids, "0001-01-01" if history else end, end),
+        (
+            uids,
+            history,
+            end,
+            end,
+            uids,
+            "0001-01-01" if history else end,
+            end,
+            [exercise] if exercise else list(GOAL_TABLES),
+        ),
     )
     result = {uid: [] for uid in uids}
     streaks = dict.fromkeys(uids, 0)
@@ -435,7 +445,7 @@ def _streaks(db, uids, today, month=None):
     return result
 
 
-def _ranking(db, exercise, start, end, sort_by, today):
+def _ranking(db, exercise, start, end, sort_by, today, *, day_view):
     combined = exercise == "all"
     exercises = list(GOAL_TABLES) if combined else [exercise]
     goals = sql.SQL(" UNION ALL ").join(
@@ -487,25 +497,30 @@ def _ranking(db, exercise, start, end, sort_by, today):
         (end, end, exercises, start, end, start, start),
     )
     rows = list(rows)
-    today_goals = {
-        uid: state["today_goal"]
-        for uid, state in _streaks(db, [row["id"] for row in rows], today).items()
-    }
-    if combined:
-        return [
-            dict(row, rank=rank, today_goal=today_goals[row["id"]])
-            for rank, row in enumerate(rows, 1)
-        ]
-    return [
-        {
-            "id": row["id"],
-            "name": row["name"],
-            "reps": row[exercise],
-            "rank": rank,
-            "today_goal": today_goals[row["id"]],
-        }
-        for rank, row in enumerate(rows, 1)
-    ]
+    uids = [row["id"] for row in rows]
+    streaks = _streaks(db, uids, today)
+    if day_view:
+        goals = _daily_goals(
+            db, uids, end, today=today, exercise=None if combined else exercise
+        )
+    ranking = []
+    for rank, row in enumerate(rows, 1):
+        uid = row["id"]
+        entry = dict(
+            id=uid, name=row["name"], rank=rank, today_goal=streaks[uid]["today_goal"]
+        )
+        if combined:
+            entry.update(pushup=row["pushup"], squat=row["squat"])
+        else:
+            entry["reps"] = row[exercise]
+        if day_view:
+            goal = goals[uid][0]
+            entry["day_goal"] = {
+                key: goal[key] for key in ("day", "status", "target", "done")
+            }
+            entry["day_goal"]["actual"] = sum(row[key] for key in exercises)
+        ranking.append(entry)
+    return ranking
 
 
 def _chart(db, uid, end):
@@ -676,7 +691,15 @@ def dashboard(db, group, user, today, query):
         "history": history,
         "next_history": next_history,
         "chart": _chart(db, uid, end),
-        "ranking": _ranking(db, exercise, start, end, sort_by, day),
+        "ranking": _ranking(
+            db,
+            exercise,
+            start,
+            end,
+            sort_by,
+            day,
+            day_view=query.get("period") == "day",
+        ),
         "goal_days": _daily_goals(db, [uid], end, history=True, today=day)[uid],
     }
 
