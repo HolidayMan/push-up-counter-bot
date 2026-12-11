@@ -370,12 +370,27 @@ function detail(data, { set, index, deleteConfirm = false }) {
       </div>
       <p data-delete-status role="status" class="form-status"></p></section>` : ""}`;
 }
-function rankedName(member, viewer) {
-  const you = String(member.id) === String(viewer.id) ? " · вы" : "";
-  const goal = member.today_goal;
-  const status = goal ? `<small class="member-goal">Сегодня · ${goal.target ?
-    (goal.status === "complete" ? goal.actual : goal.done) + "/" + goal.target + (goal.status === "complete" ? " · " + dailyStatus(goal) : " · В процессе") : goalLabels[goal.status]}</small>` : "";
-  const streak = goal?.streak == null ? "" : `<small class="member-streak">★ Daily streak · ${goal.streak}</small>`;
+function rankedName(member, data) {
+  const you = String(member.id) === String(data.user.id) ? " · вы" : "";
+  const dayView = state.periods.group === "day";
+  const goal = dayView ? member.day_goal : member.today_goal;
+  const past = dayView && data.end !== data.day;
+  let status = "";
+  if (goal) {
+    const label = past ? formatDate(goal.day) : "Сегодня";
+    let progress = "";
+    if (goal.target) {
+      progress = dayView && goal.status !== "complete" && goal.actual > goal.done
+        ? goal.actual + " повт. · к цели " + goal.done + "/" + goal.target
+        : (goal.status === "complete" ? goal.actual : goal.done) + "/" + goal.target;
+    } else if (dayView && goal.actual) {
+      progress = goal.actual + " повт.";
+    }
+    const outcome = past && goal.status === "none" ? "Без записанной цели" : dailyStatus(goal);
+    status = `<small class="member-goal">${label} · ${progress ? progress + " · " : ""}${outcome}</small>`;
+  }
+  const currentStreak = member.today_goal?.streak;
+  const streak = currentStreak == null ? "" : `<small class="member-streak">★ Daily streak${past ? " сегодня" : ""} · ${currentStreak}</small>`;
   return `${member.rank}. ${escapeHtml(member.name)}${you}${status}${streak}`;
 }
 function combinedRanking(data) {
@@ -387,7 +402,7 @@ function combinedRanking(data) {
   return `<table class="ranking-table" aria-label="Повторения по участникам">
     <thead><tr><th scope="col">Участник</th>${headings}</tr></thead>
     <tbody>${data.ranking.map((member) => `<tr>
-      <th scope="row"><button data-member="${escapeHtml(member.id)}">${rankedName(member, data.user)}</button></th>
+      <th scope="row"><button data-member="${escapeHtml(member.id)}">${rankedName(member, data)}</button></th>
       ${Object.keys(exercises).map((key) => `<td>${member[key]}</td>`).join("")}</tr>`).join("")}</tbody>
     </table>`;
 }
@@ -397,7 +412,7 @@ function ranking(data) {
   const results = state.groupExercise === "all" ? combinedRanking(data) :
     (data.ranking.length ? '<strong>По числу повторений</strong>' : "") +
     data.ranking.map((member) => `<button data-member="${escapeHtml(member.id)}" class="line">
-      <span>${rankedName(member, data.user)}</span>
+      <span>${rankedName(member, data)}</span>
       <strong>${member.reps} ›</strong></button>`).join("");
   return `<h1>Рейтинг группы</h1>${periodControls(data, true)}
     <div class="switch exercise-switch" aria-label="Упражнение">${Object.entries(choices).map(([key, name]) =>
