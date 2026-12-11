@@ -28,7 +28,11 @@ case "${1:-}" in
     trap 'checks down -v --remove-orphans' EXIT
     checks build bot
     checks up -d --wait db
-    checks run --rm --no-deps -T -e TEST_DATABASE_URL=dbname=postgres bot python -m unittest discover -s /checks -v
+    # The benchmark CLI lives only in the source checkout, not the production image.
+    # Mount only its source file for the checks, never the private corpus.
+    checks run --rm --no-deps -T -e TEST_DATABASE_URL=dbname=postgres \
+      -v "$PWD/benchmarks/exercises.py:/app/benchmarks/exercises.py:ro" \
+      bot python -m unittest discover -s /checks -v
     ;;
   *) echo "Usage: ./dev {init|up|logs|down|test}" >&2; exit 2 ;;
 esac
