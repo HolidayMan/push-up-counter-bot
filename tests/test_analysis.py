@@ -314,6 +314,68 @@ class SquatCyclesTest(unittest.TestCase):
         later = [SquatCycle(c.start + 5, c.bottom + 5, c.end + 5) for c in cycles]
         self.assertFalse(_bilateral_majority(cycles, (cycles, later), 8))
 
+    def test_step_returns_must_explain_each_provisional_squat(self):
+        from bot.squats import SquatCycle, _returns_from_repeated_steps
+
+        top, low = self.top, self.bottom
+        wide = replace(low, foot=(0.80, 0.90))
+        side_step = [(top, top), (low, wide), (low, wide), (low, wide), (top, top)]
+        observed = SquatCycle(0, 2, 4)
+        self.assertTrue(_returns_from_repeated_steps(side_step * 2, [observed], 8))
+        self.assertFalse(_returns_from_repeated_steps(side_step, [observed], 8))
+        squat = [(top, top), (low, low), (low, low), (low, low), (top, top)]
+        self.assertFalse(
+            _returns_from_repeated_steps(
+                side_step * 2 + squat, [observed, SquatCycle(10, 12, 14)], 8
+            )
+        )
+        self.assertFalse(_returns_from_repeated_steps(squat * 2, [observed], 8))
+        airborne = replace(top, foot=(0.50, 0.70))
+        jump = [(top, top), (low, low), (low, low), (low, low), (airborne, airborne)]
+        self.assertFalse(_returns_from_repeated_steps(jump * 2, [observed], 8))
+
+    def test_occluded_standing_leg_bounds_stride_evidence(self):
+        from bot.squats import SquatCycle, _returns_from_repeated_steps
+
+        top, low = self.top, self.bottom
+        wide = replace(low, foot=(0.80, 0.90))
+        cycles = [SquatCycle(1, 2, 5), SquatCycle(8, 9, 12)]
+        for during, expected in ((low, False), (wide, True)):
+            # The split before the upright frame belongs to an earlier movement.
+            phase = [
+                (low, wide),
+                (top, None),
+                (low, None),
+                (low, during),
+                (low, during),
+                (top, top),
+                (top, top),
+            ]
+            for side in (0, 1):
+                with self.subTest(in_cycle_stride=expected, side=side):
+                    legs = [pair[::-1] if side else pair for pair in phase * 2]
+                    self.assertEqual(
+                        _returns_from_repeated_steps(legs, cycles, 8), expected
+                    )
+
+    def test_visible_stride_must_belong_to_the_proposed_cycle(self):
+        from bot.squats import SquatCycle, _returns_from_repeated_steps
+
+        top, low = self.top, self.bottom
+        wide = replace(low, foot=(0.80, 0.90))
+        phase = [(top, top), (low, wide), (low, wide), (low, low), (top, top)]
+        legs = phase * 2
+        first = SquatCycle(0, 2, 4)
+        # A cycle reported by the opposite leg can start after this leg's split.
+        for start, expected in ((5, True), (7, False)):
+            with self.subTest(start=start):
+                self.assertEqual(
+                    _returns_from_repeated_steps(
+                        legs, [first, SquatCycle(start, 8, 9)], 8
+                    ),
+                    expected,
+                )
+
     def test_split_stance_needs_repeated_visible_foot_separation(self):
         from bot.squats import SquatCycle, _closes_split_stance
 

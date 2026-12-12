@@ -293,6 +293,57 @@ def _closes_split_stance(legs, cycle):
     return spacing(bottom) - spacing(upright) > 2 * 0.22 * length
 
 
+def _returns_from_repeated_steps(legs, cycles, fps):
+    """Veto a squat sequence only when each return closes a measured stride."""
+    smoothed = _smooth_feet(legs)
+    cycle_starts = {cycle.end: cycle.start for cycle in cycles}
+    returns = set()
+    latest_bottom = None
+    for side in (0, 1):
+        bent = []
+        last_seen = None
+        for frame, pair in enumerate(smoothed):
+            front, rear = pair[side], pair[1 - side]
+            if front is None:
+                continue
+            if rear is None:
+                if front.standing:
+                    bent.clear()
+                continue
+            if last_seen is not None and frame - last_seen > fps * 0.5:
+                bent.clear()
+            last_seen = frame
+            if front.standing:
+                closed = abs(front.foot[0] - rear.foot[0])
+                for earlier in bent:
+                    if earlier <= cycle_starts.get(frame, -1):
+                        continue
+                    low = smoothed[earlier]
+                    planted, stepping = low[side], low[1 - side]
+                    split = abs(planted.foot[0] - stepping.foot[0])
+                    if (
+                        split - closed
+                        > 2 * 0.22 * max(front.leg_length, rear.leg_length)
+                        and _squat_bottom(front, planted)
+                        and not _stable_foot(rear, stepping)
+                    ):
+                        latest_bottom = (
+                            earlier
+                            if latest_bottom is None
+                            else max(latest_bottom, earlier)
+                        )
+                        returns.add(frame)
+                        break
+                bent.clear()
+            elif front.bent:
+                bent.append(frame)
+
+    if not returns or not all(cycle.end in returns for cycle in cycles):
+        return False
+    # Both legs can describe the same movement. Demand two disjoint strides.
+    return latest_bottom > min(returns)
+
+
 def _matching_phases(cycles, events, fps):
     return len(cycles) == len(events) and all(
         abs(frame / fps - event[key]) <= 0.375
@@ -362,7 +413,9 @@ def classify_squats(path):
     legs = []
     anchors = []
     arms = [ArmTrack(), ArmTrack()]
-    for frame, (_, poses, _) in enumerate(_observe(path, DEFAULT_MODEL, gamma_lut)):
+    for frame, (_, poses, _) in enumerate(
+        _observe(path, DEFAULT_MODEL, gamma_lut, include_last_frame=True)
+    ):
         if not poses:
             legs.append((None, None))
             continue
@@ -450,6 +503,13 @@ def classify_squats(path):
         not bilateral
         and len(cycles) >= 2
         and all(_closes_split_stance(legs, cycle) for cycle in cycles)
+    ):
+        return {"status": "unresolved", "reason": "stepping_stance"}
+
+    if (
+        not bilateral
+        and not motion_fallback
+        and _returns_from_repeated_steps(legs, cycles, FPS)
     ):
         return {"status": "unresolved", "reason": "stepping_stance"}
 
